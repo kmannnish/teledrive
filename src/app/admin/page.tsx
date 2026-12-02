@@ -8,6 +8,7 @@ import {
   ArrowLeft,
   Check,
   Copy,
+  CreditCard,
   HardDrive,
   KeyRound,
   Loader2,
@@ -15,15 +16,43 @@ import {
   Pencil,
   PlayCircle,
   Search,
+  Settings,
   Shield,
+  ShoppingBag,
   Trash2,
   Unlink,
+  Upload,
   UserCheck,
   UserPlus,
   Users,
   UserX,
   X,
 } from "lucide-react";
+
+interface OrderItem {
+  id: string;
+  customer_name: string;
+  customer_email: string;
+  plan_name: string;
+  billing_cycle: string;
+  amount_inr: number;
+  payment_method: string;
+  payment_ref: string;
+  status: "pending" | "approved" | "rejected";
+  created_at: string;
+}
+
+interface PaymentSettings {
+  enable_static_upi: boolean;
+  upi_id: string;
+  upi_qr_url: string;
+  enable_razorpay: boolean;
+  razorpay_key_id: string;
+  razorpay_key_secret: string;
+  starter_price_inr: number;
+  pro_price_inr: number;
+  annual_discount_pct: number;
+}
 
 interface UserProfile {
   id: string;
@@ -76,6 +105,22 @@ export default function AdminPage() {
   const [deleteTarget, setDeleteTarget] = useState<UserProfile | null>(null);
   const [deletingUser, setDeletingUser] = useState(false);
 
+  // Tabs: users | orders | settings
+  const [activeTab, setActiveTab] = useState<"users" | "orders" | "settings">("users");
+  const [orders, setOrders] = useState<OrderItem[]>([]);
+  const [paySettings, setPaySettings] = useState<PaymentSettings>({
+    enable_static_upi: true,
+    upi_id: "",
+    upi_qr_url: "",
+    enable_razorpay: false,
+    razorpay_key_id: "",
+    razorpay_key_secret: "",
+    starter_price_inr: 199,
+    pro_price_inr: 499,
+    annual_discount_pct: 25,
+  });
+  const [savingSettings, setSavingSettings] = useState(false);
+
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [createdCreds, setCreatedCreds] = useState<{ email: string; password: string } | null>(
@@ -103,6 +148,17 @@ export default function AdminPage() {
     setLoading(false);
   }, []);
 
+  const fetchOrdersAndSettings = useCallback(async (accessToken: string) => {
+    const res = await fetch("/api/admin/orders", {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setOrders(data.orders || []);
+      if (data.settings) setPaySettings(data.settings);
+    }
+  }, []);
+
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
       if (!data.session) {
@@ -111,8 +167,9 @@ export default function AdminPage() {
       }
       setToken(data.session.access_token);
       fetchUsers(data.session.access_token);
+      fetchOrdersAndSettings(data.session.access_token);
     });
-  }, [router, fetchUsers]);
+  }, [router, fetchUsers, fetchOrdersAndSettings]);
 
   function randomPass() {
     const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$";
@@ -316,6 +373,64 @@ export default function AdminPage() {
     setTimeout(() => setCopied(false), 2000);
   }
 
+  async function handleSaveSettings(e: React.FormEvent) {
+    e.preventDefault();
+    if (!token) return;
+    setSavingSettings(true);
+    setError("");
+    const res = await fetch("/api/admin/orders", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(paySettings),
+    });
+    setSavingSettings(false);
+    if (res.ok) {
+      setNotice("Payment & pricing settings saved!");
+      setTimeout(() => setNotice(""), 3000);
+    } else {
+      const d = await res.json();
+      setError(d.error || "Failed to save settings.");
+    }
+  }
+
+  async function handleOrderAction(orderId: string, action: "approve" | "reject") {
+    if (!token) return;
+    setError("");
+    const res = await fetch("/api/admin/orders", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ orderId, action }),
+    });
+    const d = await res.json();
+    if (!res.ok) {
+      setError(d.error || "Order action failed.");
+      return;
+    }
+    if (action === "approve" && d.credentials) {
+      setCreatedCreds(d.credentials);
+      setNotice(`Approved order & created account for ${d.credentials.email}`);
+      await fetchUsers(token);
+    }
+    await fetchOrdersAndSettings(token);
+  }
+
+  function handleQrUpload(file: File | null) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setPaySettings((prev) => ({ ...prev, upi_qr_url: reader.result as string }));
+      }
+    };
+    reader.readAsDataURL(file);
+  }
+
   if (loading) {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center">
@@ -412,7 +527,265 @@ export default function AdminPage() {
           </div>
         </section>
 
-        {/* Create User Card (Fully Custom Plan) */}
+        {/* Navigation Tabs */}
+        <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+          <button
+            onClick={() => setActiveTab("users")}
+            className={`px-4 py-2 rounded-xl text-sm font-medium inline-flex items-center gap-2 cursor-pointer ${
+              activeTab === "users"
+                ? "bg-blue-600 text-white"
+                : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300"
+            }`}
+          >
+            <Users className="w-4 h-4" />
+            Users ({users.length})
+          </button>
+          <button
+            onClick={() => setActiveTab("orders")}
+            className={`px-4 py-2 rounded-xl text-sm font-medium inline-flex items-center gap-2 cursor-pointer ${
+              activeTab === "orders"
+                ? "bg-blue-600 text-white"
+                : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300"
+            }`}
+          >
+            <ShoppingBag className="w-4 h-4" />
+            Orders ({orders.filter((o) => o.status === "pending").length} pending)
+          </button>
+          <button
+            onClick={() => setActiveTab("settings")}
+            className={`px-4 py-2 rounded-xl text-sm font-medium inline-flex items-center gap-2 cursor-pointer ${
+              activeTab === "settings"
+                ? "bg-blue-600 text-white"
+                : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300"
+            }`}
+          >
+            <Settings className="w-4 h-4" />
+            Payment Settings
+          </button>
+        </div>
+
+        {createdCreds && (
+          <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 flex items-center justify-between gap-4">
+            <div className="text-sm text-emerald-900 dark:text-emerald-200">
+              <p className="font-semibold">Credentials ready! Send these to your customer:</p>
+              <p className="mt-1 font-mono text-xs">
+                Email: {createdCreds.email} | Password: {createdCreds.password}
+              </p>
+            </div>
+            <button
+              onClick={copyCredentials}
+              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+            >
+              {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              {copied ? "Copied" : "Copy"}
+            </button>
+          </div>
+        )}
+
+        {activeTab === "orders" && (
+          <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800">
+              <h2 className="text-base font-semibold">Customer Orders ({orders.length})</h2>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-500 dark:text-slate-400 text-xs uppercase border-b border-slate-200 dark:border-slate-800">
+                  <tr>
+                    <th className="px-6 py-3">Customer</th>
+                    <th className="px-6 py-3">Plan</th>
+                    <th className="px-6 py-3">Amount</th>
+                    <th className="px-6 py-3">UTR / Ref</th>
+                    <th className="px-6 py-3">Status</th>
+                    <th className="px-6 py-3 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {orders.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-6 py-8 text-center text-xs text-slate-400">
+                        No orders yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    orders.map((o) => (
+                      <tr key={o.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                        <td className="px-6 py-3.5">
+                          <div className="font-medium">{o.customer_name}</div>
+                          <div className="text-xs text-slate-400">{o.customer_email}</div>
+                        </td>
+                        <td className="px-6 py-3.5 text-xs">
+                          {o.plan_name} ({o.billing_cycle})
+                        </td>
+                        <td className="px-6 py-3.5 text-xs font-semibold">₹{o.amount_inr}</td>
+                        <td className="px-6 py-3.5 text-xs font-mono">{o.payment_ref || "—"}</td>
+                        <td className="px-6 py-3.5">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-xs font-medium ${
+                              o.status === "approved"
+                                ? "bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300"
+                                : o.status === "rejected"
+                                  ? "bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300"
+                                  : "bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300"
+                            }`}
+                          >
+                            {o.status}
+                          </span>
+                        </td>
+                        <td className="px-6 py-3.5 text-right space-x-2">
+                          {o.status === "pending" && (
+                            <>
+                              <button
+                                onClick={() => handleOrderAction(o.id, "approve")}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium cursor-pointer"
+                              >
+                                Approve & Create
+                              </button>
+                              <button
+                                onClick={() => handleOrderAction(o.id, "reject")}
+                                className="px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 text-red-600 text-xs font-medium cursor-pointer"
+                              >
+                                Reject
+                              </button>
+                            </>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
+        {activeTab === "settings" && (
+          <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm">
+            <h2 className="text-base font-semibold flex items-center gap-2 mb-5">
+              <CreditCard className="w-4 h-4 text-blue-600" />
+              Payment Gateway & Plan Pricing
+            </h2>
+            <form onSubmit={handleSaveSettings} className="space-y-6 max-w-2xl">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label className="block text-xs font-medium mb-1">Starter Price (₹/mo)</label>
+                  <input
+                    type="number"
+                    value={paySettings.starter_price_inr}
+                    onChange={(e) =>
+                      setPaySettings({ ...paySettings, starter_price_inr: Number(e.target.value) })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Pro Unlimited (₹/mo)</label>
+                  <input
+                    type="number"
+                    value={paySettings.pro_price_inr}
+                    onChange={(e) =>
+                      setPaySettings({ ...paySettings, pro_price_inr: Number(e.target.value) })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Annual Discount (%)</label>
+                  <input
+                    type="number"
+                    value={paySettings.annual_discount_pct}
+                    onChange={(e) =>
+                      setPaySettings({ ...paySettings, annual_discount_pct: Number(e.target.value) })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
+                <label className="flex items-center gap-2 text-sm font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={paySettings.enable_static_upi}
+                    onChange={(e) =>
+                      setPaySettings({ ...paySettings, enable_static_upi: e.target.checked })
+                    }
+                  />
+                  Enable Static UPI QR + UTR (0% Fee)
+                </label>
+                <input
+                  type="text"
+                  value={paySettings.upi_id}
+                  onChange={(e) => setPaySettings({ ...paySettings, upi_id: e.target.value })}
+                  placeholder="Your UPI ID (e.g. name@okaxis)"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                />
+                <div className="flex items-center gap-4">
+                  <label className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
+                    Upload UPI QR Image
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => handleQrUpload(e.target.files?.[0] || null)}
+                    />
+                  </label>
+                  {paySettings.upi_qr_url && (
+                    <img
+                      src={paySettings.upi_qr_url}
+                      alt="UPI QR"
+                      className="w-16 h-16 rounded-lg border bg-white object-contain"
+                    />
+                  )}
+                </div>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
+                <label className="flex items-center gap-2 text-sm font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={paySettings.enable_razorpay}
+                    onChange={(e) =>
+                      setPaySettings({ ...paySettings, enable_razorpay: e.target.checked })
+                    }
+                  />
+                  Enable Razorpay
+                </label>
+                <input
+                  type="text"
+                  value={paySettings.razorpay_key_id}
+                  onChange={(e) =>
+                    setPaySettings({ ...paySettings, razorpay_key_id: e.target.value })
+                  }
+                  placeholder="Razorpay Key ID (rzp_live_...)"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                />
+                <input
+                  type="password"
+                  value={paySettings.razorpay_key_secret}
+                  onChange={(e) =>
+                    setPaySettings({ ...paySettings, razorpay_key_secret: e.target.value })
+                  }
+                  placeholder="Razorpay Key Secret"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingSettings}
+                className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
+              >
+                {savingSettings && <Loader2 className="w-4 h-4 animate-spin" />}
+                Save Payment Settings
+              </button>
+            </form>
+          </section>
+        )}
+
+        {activeTab === "users" && (
+          <>
+            {/* Create User Card (Fully Custom Plan) */}
         <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm">
           <h2 className="text-base font-semibold flex items-center gap-2 mb-4">
             <UserPlus className="w-4 h-4 text-blue-600" />
@@ -632,6 +1005,8 @@ export default function AdminPage() {
             </table>
           </div>
         </section>
+          </>
+        )}
       </main>
 
       {/* Edit User Modal (Full Control: Quota, Expiry, Hold, Password, Revoke Telegram) */}
