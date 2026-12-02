@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { Cloud, Lock, Mail, Loader2, ShieldAlert } from "lucide-react";
 
+const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME || "TeleDrive";
+
 export default function LoginPage() {
   const router = useRouter();
   const [email, setEmail] = useState("");
@@ -71,7 +73,7 @@ export default function LoginPage() {
           <div className="w-12 h-12 rounded-xl bg-blue-600 text-white flex items-center justify-center mb-3 shadow-sm">
             <Cloud className="w-6 h-6" />
           </div>
-          <h1 className="text-2xl font-bold text-slate-900">TeleDrive</h1>
+          <h1 className="text-2xl font-bold text-slate-900">{APP_NAME}</h1>
           <p className="text-sm text-slate-500 mt-1">
             Private Telegram Cloud Storage Workspace
           </p>

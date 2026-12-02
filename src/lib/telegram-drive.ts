@@ -150,6 +150,20 @@ export async function deleteMessagesFromChannel(
   }
 }
 
+export async function renameChannelTitle(
+  client: TelegramClient,
+  channelId: string,
+  title: string
+) {
+  const entity = await resolveChannelEntity(client, channelId);
+  await client.invoke(
+    new Api.channels.EditTitle({
+      channel: entity as unknown as Api.TypeInputChannel,
+      title,
+    })
+  );
+}
+
 export interface ChannelMediaItem {
   messageId: number;
   name: string;

@@ -11,6 +11,7 @@ import {
   createPrivateDriveChannel,
   disconnectClient,
   fetchWritableChannels,
+  getSavedSession,
   saveSession,
 } from "@/lib/telegram-client";
 import {
@@ -31,6 +32,8 @@ interface TelegramConnectProps {
 
 type Step = "choose" | "qr" | "phone" | "code" | "password" | "channel";
 
+const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME || "TeleDrive";
+
 export default function TelegramConnect({ userId, onConnected }: TelegramConnectProps) {
   const [step, setStep] = useState<Step>("choose");
   const [qrDataUrl, setQrDataUrl] = useState("");
@@ -42,6 +45,7 @@ export default function TelegramConnect({ userId, onConnected }: TelegramConnect
   const [client, setClient] = useState<TelegramClient | null>(null);
   const [channels, setChannels] = useState<ChannelOption[]>([]);
   const [selectedChannelId, setSelectedChannelId] = useState("");
+  const [customVaultName, setCustomVaultName] = useState(`${APP_NAME} Private Vault`);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
@@ -207,7 +211,8 @@ export default function TelegramConnect({ userId, onConnected }: TelegramConnect
     setLoading(true);
 
     try {
-      const created = await createPrivateDriveChannel(client);
+      const title = customVaultName.trim() || `${APP_NAME} Private Vault`;
+      const created = await createPrivateDriveChannel(client, title);
       setChannels((prev) => [created, ...prev]);
       setSelectedChannelId(created.id);
     } catch (err: unknown) {
@@ -226,9 +231,13 @@ export default function TelegramConnect({ userId, onConnected }: TelegramConnect
     setLoading(true);
 
     try {
+      const sessionStr = getSavedSession(userId);
       const { error: updateError } = await supabase
         .from("profiles")
-        .update({ telegram_channel_id: selectedChannelId })
+        .update({
+          telegram_channel_id: selectedChannelId,
+          telegram_session: sessionStr || null,
+        })
         .eq("id", userId);
 
       if (updateError) {
@@ -470,19 +479,34 @@ export default function TelegramConnect({ userId, onConnected }: TelegramConnect
 
       {step === "channel" && (
         <div className="mt-6 space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="space-y-2">
+            <label className="text-xs font-medium text-slate-600 dark:text-slate-300 block">
+              New Private Vault Name (optional)
+            </label>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={customVaultName}
+                onChange={(e) => setCustomVaultName(e.target.value)}
+                placeholder={`${APP_NAME} Private Vault`}
+                className="flex-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+              <button
+                type="button"
+                onClick={handleCreateNewChannel}
+                disabled={loading}
+                className="px-3 py-2 rounded-xl bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-100 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+              >
+                <FolderPlus className="w-3.5 h-3.5" />
+                Create Vault
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between pt-1">
             <label className="text-sm font-medium text-slate-700 dark:text-slate-200">
               Select Your Storage Channel
             </label>
-            <button
-              type="button"
-              onClick={handleCreateNewChannel}
-              disabled={loading}
-              className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:text-blue-700 inline-flex items-center gap-1 cursor-pointer"
-            >
-              <FolderPlus className="w-3.5 h-3.5" />
-              Create New Private Vault
-            </button>
           </div>
 
           {channels.length === 0 ? (

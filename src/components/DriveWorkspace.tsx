@@ -8,6 +8,7 @@ import {
   deleteMessagesFromChannel,
   downloadFileFromChannel,
   fetchChannelMediaMessages,
+  renameChannelTitle,
   uploadFileToChannel,
 } from "@/lib/telegram-drive";
 import { decryptBlobFromVault, encryptFileForVault } from "@/lib/crypto-vault";
@@ -238,6 +239,7 @@ export default function DriveWorkspace({
   const [modal, setModal] = useState<
     | { type: "new-folder"; value: string }
     | { type: "rename"; table: "folders" | "files"; id: string; value: string }
+    | { type: "rename-channel"; value: string }
     | { type: "confirm-delete"; kind: "file" | "folder"; item: DriveFile | DriveFolder }
     | null
   >(null);
@@ -703,6 +705,18 @@ export default function DriveWorkspace({
       await supabase.from(modal.table).update({ name }).eq("id", modal.id);
       setModal(null);
       loadItems();
+    } else if (modal.type === "rename-channel") {
+      const title = modal.value.trim();
+      if (!title) return;
+      try {
+        const tgClient = await createOrGetClient(userId);
+        await renameChannelTitle(tgClient, channelId, title);
+        setModal(null);
+        setSyncMessage(`Vault channel renamed to "${title}"!`);
+        setTimeout(() => setSyncMessage(""), 4000);
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : "Failed to rename channel.");
+      }
     }
   }
 
@@ -1682,6 +1696,13 @@ export default function DriveWorkspace({
             {syncing ? "Syncing..." : "Sync from Telegram"}
           </button>
           <button
+            onClick={() => setModal({ type: "rename-channel", value: "" })}
+            className="w-full py-2 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs text-slate-600 dark:text-slate-300 flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <Pencil className="w-3.5 h-3.5" />
+            Rename Vault Channel
+          </button>
+          <button
             onClick={onReconnectTelegram}
             className="w-full py-2 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs text-slate-600 dark:text-slate-300 flex items-center justify-center gap-1.5 cursor-pointer"
           >
@@ -2601,7 +2622,11 @@ export default function DriveWorkspace({
             ) : (
               <form onSubmit={submitModal} className="space-y-4">
                 <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                  {modal.type === "new-folder" ? "New Folder" : "Rename"}
+                  {modal.type === "new-folder"
+                    ? "New Folder"
+                    : modal.type === "rename-channel"
+                      ? "Rename Vault Channel"
+                      : "Rename"}
                 </h3>
                 <input
                   type="text"
@@ -2609,7 +2634,13 @@ export default function DriveWorkspace({
                   required
                   value={modal.value}
                   onChange={(e) => setModal({ ...modal, value: e.target.value })}
-                  placeholder={modal.type === "new-folder" ? "Untitled folder" : "Enter new name"}
+                  placeholder={
+                    modal.type === "new-folder"
+                      ? "Untitled folder"
+                      : modal.type === "rename-channel"
+                        ? "e.g. My Private Cloud Vault"
+                        : "Enter new name"
+                  }
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 select-text"
                 />
                 <div className="flex justify-end gap-2">

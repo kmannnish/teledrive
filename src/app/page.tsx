@@ -4,7 +4,12 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { supabase } from "@/lib/supabase";
-import { clearSavedSession, disconnectClient, getSavedSession } from "@/lib/telegram-client";
+import {
+  clearSavedSession,
+  disconnectClient,
+  getSavedSession,
+  saveSession,
+} from "@/lib/telegram-client";
 import TelegramConnect from "@/components/TelegramConnect";
 import DriveWorkspace from "@/components/DriveWorkspace";
 import { Cloud, Loader2, LogOut, Moon, Shield, Sun } from "lucide-react";
@@ -17,6 +22,7 @@ interface Profile {
   expires_at: string | null;
   storage_quota_bytes: number | null;
   telegram_channel_id: string | null;
+  telegram_session?: string | null;
 }
 
 const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME || "TeleDrive";
@@ -56,7 +62,9 @@ export default function HomePage() {
 
       const { data, error } = await supabase
         .from("profiles")
-        .select("id, email, role, is_active, expires_at, storage_quota_bytes, telegram_channel_id")
+        .select(
+          "id, email, role, is_active, expires_at, storage_quota_bytes, telegram_channel_id, telegram_session"
+        )
         .eq("id", session.user.id)
         .single();
 
@@ -67,8 +75,12 @@ export default function HomePage() {
         return;
       }
 
+      if (data.telegram_session && !getSavedSession(data.id)) {
+        saveSession(data.id, data.telegram_session);
+      }
+
       setProfile(data);
-      setHasSession(Boolean(getSavedSession(data.id)));
+      setHasSession(Boolean(getSavedSession(data.id) || data.telegram_session));
       setLoading(false);
     }
 
@@ -85,6 +97,10 @@ export default function HomePage() {
     if (!profile) return;
     await disconnectClient();
     clearSavedSession(profile.id);
+    await supabase
+      .from("profiles")
+      .update({ telegram_session: null })
+      .eq("id", profile.id);
     setHasSession(false);
   }
 

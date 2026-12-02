@@ -113,7 +113,14 @@ export async function PATCH(req: NextRequest) {
   const auth = await requireAdmin(req);
   if ("error" in auth) return auth.error;
 
-  const { userId, is_active, expires_at, storage_quota_bytes, new_password } = await req.json();
+  const {
+    userId,
+    is_active,
+    expires_at,
+    storage_quota_bytes,
+    new_password,
+    revoke_telegram,
+  } = await req.json();
   if (!userId) {
     return NextResponse.json({ error: "userId required." }, { status: 400 });
   }
@@ -122,7 +129,7 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ error: "Cannot suspend your own admin account." }, { status: 400 });
   }
 
-  if (typeof new_password === "string") {
+  if (typeof new_password === "string" && new_password.length > 0) {
     if (new_password.length < 6) {
       return NextResponse.json({ error: "Password must be at least 6 characters." }, { status: 400 });
     }
@@ -138,6 +145,10 @@ export async function PATCH(req: NextRequest) {
   if (typeof is_active === "boolean") updates.is_active = is_active;
   if (expires_at !== undefined) updates.expires_at = expires_at;
   if (storage_quota_bytes !== undefined) updates.storage_quota_bytes = storage_quota_bytes;
+  if (revoke_telegram === true) {
+    updates.telegram_session = null;
+    updates.telegram_channel_id = null;
+  }
 
   if (Object.keys(updates).length > 0) {
     const { error } = await auth.supabaseAdmin
