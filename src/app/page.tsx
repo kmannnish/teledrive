@@ -12,6 +12,7 @@ import {
 } from "@/lib/telegram-client";
 import TelegramConnect from "@/components/TelegramConnect";
 import DriveWorkspace from "@/components/DriveWorkspace";
+import LandingPage from "@/components/LandingPage";
 import { Cloud, Loader2, LogOut, Moon, Shield, Sun } from "lucide-react";
 
 interface Profile {
@@ -56,7 +57,7 @@ export default function HomePage() {
       } = await supabase.auth.getSession();
 
       if (!session) {
-        router.push("/login");
+        setLoading(false);
         return;
       }
 
@@ -104,12 +105,16 @@ export default function HomePage() {
     setHasSession(false);
   }
 
-  if (loading || !profile) {
+  if (loading) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center">
         <Loader2 className="w-6 h-6 animate-spin text-blue-600" />
       </div>
     );
+  }
+
+  if (!profile) {
+    return <LandingPage />;
   }
 
   const isTelegramReady = Boolean(profile.telegram_channel_id) && hasSession;

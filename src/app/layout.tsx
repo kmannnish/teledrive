@@ -15,8 +15,17 @@ const geistMono = Geist_Mono({
 const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME || "TeleDrive";
 
 export const metadata: Metadata = {
-  title: `${APP_NAME} — Private Telegram Cloud Drive`,
-  description: "Personal encrypted cloud storage powered by your private Telegram channel.",
+  title: `${APP_NAME} — Unlimited Private Telegram Cloud Storage`,
+  description:
+    "Turn your private Telegram channel into an unlimited, encrypted Google Drive–style cloud workspace with folder uploads, ZIP exports, and AES-256 Vault encryption.",
+  keywords: [
+    "Telegram cloud storage",
+    "unlimited cloud drive",
+    "private Telegram drive",
+    "encrypted cloud storage",
+    "Google Drive alternative",
+    APP_NAME,
+  ],
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
