@@ -1,69 +1,164 @@
-import Image from "next/image";
+"use client";
 
-export default function Home() {
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import Link from "next/link";
+import { supabase } from "@/lib/supabase";
+import { clearSavedSession, disconnectClient, getSavedSession } from "@/lib/telegram-client";
+import TelegramConnect from "@/components/TelegramConnect";
+import DriveWorkspace from "@/components/DriveWorkspace";
+import { Cloud, Loader2, LogOut, Moon, Shield, Sun } from "lucide-react";
+
+interface Profile {
+  id: string;
+  email: string;
+  role: "admin" | "user";
+  is_active: boolean;
+  expires_at: string | null;
+  storage_quota_bytes: number | null;
+  telegram_channel_id: string | null;
+}
+
+const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME || "TeleDrive";
+
+export default function HomePage() {
+  const router = useRouter();
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [hasSession, setHasSession] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [darkMode, setDarkMode] = useState(false);
+
+  useEffect(() => {
+    const savedTheme = localStorage.getItem("teledrive_theme");
+    if (savedTheme === "dark") {
+      document.documentElement.classList.add("dark");
+      setDarkMode(true);
+    }
+  }, []);
+
+  function toggleDarkMode() {
+    const next = !darkMode;
+    setDarkMode(next);
+    document.documentElement.classList.toggle("dark", next);
+    localStorage.setItem("teledrive_theme", next ? "dark" : "light");
+  }
+
+  useEffect(() => {
+    async function checkAuth() {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+
+      if (!session) {
+        router.push("/login");
+        return;
+      }
+
+      const { data, error } = await supabase
+        .from("profiles")
+        .select("id, email, role, is_active, expires_at, storage_quota_bytes, telegram_channel_id")
+        .eq("id", session.user.id)
+        .single();
+
+      const isExpired = data?.expires_at && new Date(data.expires_at) < new Date();
+      if (error || !data || !data.is_active || isExpired) {
+        await supabase.auth.signOut();
+        router.push("/login");
+        return;
+      }
+
+      setProfile(data);
+      setHasSession(Boolean(getSavedSession(data.id)));
+      setLoading(false);
+    }
+
+    checkAuth();
+  }, [router]);
+
+  async function handleLogout() {
+    await disconnectClient();
+    await supabase.auth.signOut();
+    router.push("/login");
+  }
+
+  async function handleReconnectTelegram() {
+    if (!profile) return;
+    await disconnectClient();
+    clearSavedSession(profile.id);
+    setHasSession(false);
+  }
+
+  if (loading || !profile) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
+        <Loader2 className="w-6 h-6 animate-spin text-blue-600" />
+      </div>
+    );
+  }
+
+  const isTelegramReady = Boolean(profile.telegram_channel_id) && hasSession;
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
+      <header
+        onContextMenu={(e) => e.preventDefault()}
+        className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-6 py-3.5 flex items-center justify-between shrink-0"
+      >
+        <div className="flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center">
+            <Cloud className="w-4 h-4" />
+          </div>
+          <span className="font-bold text-lg">{APP_NAME}</span>
+        </div>
+
+        <div className="flex items-center gap-3">
+          <button
+            onClick={toggleDarkMode}
+            title={darkMode ? "Switch to Light Mode" : "Switch to Dark Mode"}
+            className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+          >
+            {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+          <span className="text-sm text-slate-600 dark:text-slate-300 hidden sm:inline">
+            {profile.email}
+          </span>
+          {profile.role === "admin" && (
+            <Link
+              href="/admin"
+              className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-medium inline-flex items-center gap-1.5"
+            >
+              <Shield className="w-3.5 h-3.5 text-blue-600" />
+              Admin Panel
+            </Link>
+          )}
+          <button
+            onClick={handleLogout}
+            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            Sign Out
+          </button>
+        </div>
+      </header>
+
+      {!isTelegramReady ? (
+        <main className="max-w-5xl mx-auto p-8 w-full">
+          <TelegramConnect
+            userId={profile.id}
+            onConnected={(channelId) => {
+              setProfile({ ...profile, telegram_channel_id: channelId });
+              setHasSession(true);
+            }}
+          />
+        </main>
+      ) : (
+        <DriveWorkspace
+          userId={profile.id}
+          channelId={profile.telegram_channel_id!}
+          storageQuotaBytes={profile.storage_quota_bytes}
+          onReconnectTelegram={handleReconnectTelegram}
         />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
+      )}
     </div>
   );
 }
