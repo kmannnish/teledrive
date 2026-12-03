@@ -51,7 +51,7 @@ class FolderSyncWorker(
         }
 
         ensureNotificationChannel()
-        setForeground(createForegroundInfo("Starting TeleDrive sync...", 0, 0, indeterminate = true))
+        trySetForeground("Starting TeleDrive sync...", 0, 0, indeterminate = true)
 
         val tg = TelegramService.getInstance(applicationContext)
         var waited = 0
@@ -134,13 +134,11 @@ class FolderSyncWorker(
                     totalCount = totalFiles
                 )
             )
-            setForeground(
-                createForegroundInfo(
-                    text = "Uploading $name ($index/$totalFiles done • $remaining remaining)",
-                    progress = index,
-                    max = totalFiles,
-                    indeterminate = false
-                )
+            trySetForeground(
+                text = "Uploading $name ($index/$totalFiles done • $remaining remaining)",
+                progress = index,
+                max = totalFiles,
+                indeterminate = false
             )
 
             val safeName = name.replace(Regex("[/\\\\]"), "_")
@@ -205,6 +203,8 @@ class FolderSyncWorker(
                 lastCompletedEpochMs = System.currentTimeMillis()
             )
         )
+        val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.cancel(NOTIF_ID)
 
         return Result.success()
     }
@@ -218,12 +218,12 @@ class FolderSyncWorker(
         }
     }
 
-    private fun createForegroundInfo(
+    private suspend fun trySetForeground(
         text: String,
         progress: Int,
         max: Int,
         indeterminate: Boolean
-    ): ForegroundInfo {
+    ) {
         val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setContentTitle("TeleDrive Sync")
@@ -232,10 +232,18 @@ class FolderSyncWorker(
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .build()
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ForegroundInfo(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            ForegroundInfo(NOTIF_ID, notification)
+        try {
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ForegroundInfo(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                ForegroundInfo(NOTIF_ID, notification)
+            }
+            setForeground(info)
+        } catch (_: Exception) {
+            // Android 14+ blocks starting a dataSync foreground service from background WorkManager;
+            // post a regular progress notification instead so the sync continues without crashing.
+            val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIF_ID, notification)
         }
     }
 

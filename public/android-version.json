@@ -1,9 +1,9 @@
 {
-  "versionCode": 10,
-  "versionName": "2.1.2",
+  "versionCode": 11,
+  "versionName": "2.1.3",
   "apkUrl": "https://github.com/kmannnish/teledrive/releases/latest/download/TeleDrive.apk",
   "whatsNew": [
-    "Fixed 15-minute background Auto-Sync (immediate foreground promotion + 0m initial delay)",
-    "Replaced ambiguous Wi-Fi/Data switch with clear Wi-Fi Only vs Wi-Fi + Data buttons"
+    "Fixed Android 14/15 background ForegroundServiceStartNotAllowedException crash in Auto-Sync",
+    "Falls back cleanly to standard progress notifications when running in background"
   ]
 }
