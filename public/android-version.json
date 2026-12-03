@@ -1,13 +1,10 @@
 {
-  "versionCode": 7,
-  "versionName": "2.0.0",
+  "versionCode": 8,
+  "versionName": "2.1.0",
   "apkUrl": "https://github.com/kmannnish/teledrive/releases/latest/download/TeleDrive.apk",
   "whatsNew": [
-    "Clickable Breadcrumb path (My Drive › Folder › Subfolder) + Upload destination label",
-    "In-App Media Preview: Pinch-to-zoom Photos, Video/Audio player, Text/Code viewer",
-    "AES-256 Zero-Knowledge Vault Mode & Biometric / Fingerprint App Lock",
-    "Sort By (Name, Date, Size), Empty Trash + Telegram channel deletion",
-    "Subfolder Auto-Sync & Cancel buttons for active uploads/syncs",
-    "Removed REQUEST_INSTALL_PACKAGES to prevent Play Protect sideload warnings"
+    "Pending sync counter: shows exact synced vs. remaining files & MB per folder",
+    "Added Send Note / Text Label in + menu to post searchable batch labels in Telegram & Drive",
+    "Notes open directly in the In-App Text Viewer"
   ]
 }

@@ -76,6 +76,7 @@ import com.teledrive.android.crypto.CryptoVault
 import com.teledrive.android.data.DriveFile
 import com.teledrive.android.data.DriveFolder
 import com.teledrive.android.data.SupabaseRepo
+import com.teledrive.android.sync.FolderPendingStats
 import com.teledrive.android.sync.SyncFolderMapping
 import com.teledrive.android.sync.SyncPrefs
 import com.teledrive.android.sync.SyncProgressBus
@@ -158,6 +159,7 @@ fun TeleDriveApp() {
     var showNewFabSheet by remember { mutableStateOf(false) }
     var triggerUploadFromFab by remember { mutableIntStateOf(0) }
     var triggerNewFolderFromFab by remember { mutableIntStateOf(0) }
+    var triggerSendNoteFromFab by remember { mutableIntStateOf(0) }
     var syncingFromTelegram by remember { mutableStateOf(false) }
     var channelSyncTick by remember { mutableIntStateOf(0) }
 
@@ -384,6 +386,15 @@ fun TeleDriveApp() {
                         triggerNewFolderFromFab++
                     }
                 )
+                ListItem(
+                    headlineContent = { Text("Send Note / Text Label") },
+                    supportingContent = { Text("Post a searchable text label in Telegram & $currentDrivePath", style = MaterialTheme.typography.bodySmall, color = Color.Gray) },
+                    leadingContent = { Icon(Icons.Default.NoteAdd, null, tint = Color(0xFF059669)) },
+                    modifier = Modifier.clickable {
+                        showNewFabSheet = false
+                        triggerSendNoteFromFab++
+                    }
+                )
             }
         }
     }
@@ -606,6 +617,7 @@ fun TeleDriveApp() {
                         syncProgress = syncProgress,
                         triggerUpload = triggerUploadFromFab,
                         triggerNewFolder = triggerNewFolderFromFab,
+                        triggerSendNote = triggerSendNoteFromFab,
                         channelSyncTick = channelSyncTick,
                         vaultPassword = vaultPassword,
                         onPathChanged = { newPath -> currentDrivePath = newPath },
@@ -1142,6 +1154,7 @@ fun DriveScreen(
     syncProgress: SyncProgressState,
     triggerUpload: Int,
     triggerNewFolder: Int,
+    triggerSendNote: Int,
     channelSyncTick: Int,
     vaultPassword: String,
     onPathChanged: (String) -> Unit,
@@ -1178,6 +1191,8 @@ fun DriveScreen(
 
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
+    var showSendNoteDialog by remember { mutableStateOf(false) }
+    var noteTextInput by remember { mutableStateOf("") }
     var renameTarget by remember { mutableStateOf<Triple<Boolean, String, String>?>(null) }
     var renameInput by remember { mutableStateOf("") }
     var moveTarget by remember { mutableStateOf<Triple<Boolean, String, String>?>(null) }
@@ -1286,6 +1301,62 @@ fun DriveScreen(
     }
     LaunchedEffect(triggerNewFolder) {
         if (triggerNewFolder > 0) showCreateFolderDialog = true
+    }
+    LaunchedEffect(triggerSendNote) {
+        if (triggerSendNote > 0) showSendNoteDialog = true
+    }
+
+    if (showSendNoteDialog) {
+        AlertDialog(
+            onDismissRequest = { showSendNoteDialog = false },
+            title = { Text("Send Note / Text Label", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Posts a text label to your Telegram channel and saves it in $fullPathLabel so you can easily find your uploaded media.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.Gray
+                    )
+                    OutlinedTextField(
+                        value = noteTextInput,
+                        onValueChange = { noteTextInput = it },
+                        label = { Text("Note or Batch Title") },
+                        minLines = 2,
+                        maxLines = 5,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val txt = noteTextInput.trim()
+                    if (txt.isBlank()) return@Button
+                    showSendNoteDialog = false
+                    noteTextInput = ""
+                    scope.launch {
+                        val captionText = if (currentFolderId != null) "[$fullPathLabel]\n$txt" else txt
+                        tg.sendTextMessage(channelId, captionText).onSuccess { msgId ->
+                            val cleanTitle = txt.lines().first().take(40).replace(Regex("[/\\\\:*?\"<>|]"), "_").trim()
+                            val fileName = "${cleanTitle.ifBlank { "Note" }}.note.txt"
+                            repo.insertFileRecord(
+                                name = fileName,
+                                sizeBytes = txt.toByteArray().size.toLong(),
+                                mimeType = "text/plain",
+                                folderId = currentFolderId,
+                                channelIdStr = channelId.toString(),
+                                telegramMsgIds = listOf(msgId)
+                            ).onSuccess {
+                                Toast.makeText(context, "Note sent & saved", Toast.LENGTH_SHORT).show()
+                                reload()
+                            }
+                        }.onFailure {
+                            Toast.makeText(context, "Failed to send note: ${it.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }) { Text("Send") }
+            },
+            dismissButton = { TextButton(onClick = { showSendNoteDialog = false }) { Text("Cancel") } }
+        )
     }
 
     if (showCreateFolderDialog) {
@@ -2165,9 +2236,15 @@ fun AutoSyncScreen(
     var dailyMinute by remember { mutableIntStateOf(syncPrefs.dailyMinute) }
     var folders by remember { mutableStateOf(syncPrefs.getFolders()) }
     var lastStatus by remember { mutableStateOf(syncPrefs.lastSyncStatus) }
+    var folderStatsMap by remember { mutableStateOf<Map<String, FolderPendingStats>>(emptyMap()) }
+    var refreshTick by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(syncProgress.lastCompletedEpochMs) {
+    LaunchedEffect(folders, syncSubfolders, syncProgress.lastCompletedEpochMs, refreshTick) {
         lastStatus = syncPrefs.lastSyncStatus
+        val computed = withContext(Dispatchers.IO) {
+            folders.associate { it.treeUri to syncPrefs.countPendingForFolder(context, it) }
+        }
+        folderStatsMap = computed
     }
 
     val folderPicker = rememberLauncherForActivityResult(
@@ -2363,7 +2440,19 @@ fun AutoSyncScreen(
                                     Spacer(Modifier.width(8.dp))
                                     Column {
                                         Text(folder.displayName, fontWeight = FontWeight.Medium)
-                                        Text("Uploads to Drive/${folder.displayName}", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                                        val st = folderStatsMap[folder.treeUri]
+                                        val statText = if (st == null) {
+                                            "Scanning..."
+                                        } else if (st.pendingFiles > 0) {
+                                            "${st.syncedFiles} synced • ${st.pendingFiles} pending (${formatBytes(st.pendingBytes)})"
+                                        } else {
+                                            "All ${st.totalFiles} file(s) synced ✓"
+                                        }
+                                        Text(
+                                            "Drive/${folder.displayName} • $statText",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (st != null && st.pendingFiles > 0) Color(0xFF2563EB) else Color.Gray
+                                        )
                                     }
                                 }
                                 IconButton(onClick = {
@@ -2396,6 +2485,15 @@ fun AutoSyncScreen(
                         )
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     } else {
+                        val totalPending = folderStatsMap.values.sumOf { it.pendingFiles }
+                        val totalPendingBytes = folderStatsMap.values.sumOf { it.pendingBytes }
+                        Text(
+                            if (totalPending > 0) "$totalPending new file(s) remaining (${formatBytes(totalPendingBytes)})"
+                            else "All folders synced ✓",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (totalPending > 0) Color(0xFF2563EB) else Color(0xFF059669)
+                        )
                         Text(lastStatus, style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2421,7 +2519,7 @@ fun AutoSyncScreen(
                             }
                         } else {
                             OutlinedButton(
-                                onClick = { lastStatus = syncPrefs.lastSyncStatus },
+                                onClick = { refreshTick++ },
                                 shape = RoundedCornerShape(10.dp)
                             ) {
                                 Text("Refresh")

@@ -29,6 +29,13 @@ data class SyncFolderMapping(
     val remoteFolderId: String?
 )
 
+data class FolderPendingStats(
+    val totalFiles: Int,
+    val syncedFiles: Int,
+    val pendingFiles: Int,
+    val pendingBytes: Long
+)
+
 data class SyncProgressState(
     val isSyncing: Boolean = false,
     val isManual: Boolean = false,
@@ -121,6 +128,36 @@ class SyncPrefs(context: Context) {
     fun isSynced(fileKey: String): Boolean {
         val set = prefs.getStringSet("synced_keys", emptySet()) ?: emptySet()
         return set.contains(fileKey)
+    }
+
+    fun countPendingForFolder(context: Context, mapping: SyncFolderMapping): FolderPendingStats {
+        val tree = androidx.documentfile.provider.DocumentFile.fromTreeUri(context, android.net.Uri.parse(mapping.treeUri))
+            ?: return FolderPendingStats(0, 0, 0, 0L)
+        var total = 0
+        var synced = 0
+        var pending = 0
+        var pendingBytes = 0L
+        val includeSubs = syncSubfolders
+        val syncedSet = prefs.getStringSet("synced_keys", emptySet()) ?: emptySet()
+
+        fun walk(dir: androidx.documentfile.provider.DocumentFile) {
+            for (child in dir.listFiles()) {
+                if (child.isDirectory) {
+                    if (includeSubs) walk(child)
+                } else if (child.isFile && child.length() > 0L) {
+                    total++
+                    val key = "${child.uri}|${child.length()}|${child.lastModified()}"
+                    if (key in syncedSet) {
+                        synced++
+                    } else {
+                        pending++
+                        pendingBytes += child.length()
+                    }
+                }
+            }
+        }
+        walk(tree)
+        return FolderPendingStats(total, synced, pending, pendingBytes)
     }
 
     fun markSynced(fileKey: String) {

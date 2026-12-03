@@ -176,6 +176,20 @@ class TelegramService private constructor(private val appContext: Context) {
         sendAwait(TdApi.DeleteMessages(chatId, tdIds, true)).map { }
     }
 
+    suspend fun sendTextMessage(rawChannelId: Long, text: String): Result<Long> = withContext(Dispatchers.IO) {
+        val chatId = resolveChatId(rawChannelId).getOrElse { return@withContext Result.failure(it) }
+        val inputText = TdApi.InputMessageText(TdApi.FormattedText(text, null), null, false)
+        val pendingMsg = sendAwait(TdApi.SendMessage(chatId, null, null, null, null, inputText))
+            .getOrElse { return@withContext Result.failure(it) }
+        val deferred = CompletableDeferred<Result<Pair<Long, String>>>()
+        pendingSends[pendingMsg.id] = deferred
+        val finalRes = withTimeoutOrNull(30_000L) { deferred.await() } ?: run {
+            pendingSends.remove(pendingMsg.id)
+            Result.failure(Exception("Send text timed out"))
+        }
+        finalRes.map { it.first }
+    }
+
     suspend fun sendPhoneNumber(phone: String): Result<Unit> =
         sendAwait(TdApi.SetAuthenticationPhoneNumber(phone.trim(), null)).map { }
 
@@ -252,6 +266,12 @@ class TelegramService private constructor(private val appContext: Context) {
             val tdMsgId = toTdlibMessageId(messageId)
             val msg = sendAwait(TdApi.GetMessage(chatId, tdMsgId)).getOrElse {
                 return@withContext Result.failure(it)
+            }
+            if (msg.content is TdApi.MessageText) {
+                val txt = (msg.content as TdApi.MessageText).text.text
+                val noteFile = File(appContext.cacheDir, "note_$messageId.txt")
+                noteFile.writeText(txt)
+                return@withContext Result.success(noteFile)
             }
             val fileId = when (val c = msg.content) {
                 is TdApi.MessageDocument -> c.document.document.id
