@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { supabase } from "@/lib/supabase";
+import { DEFAULT_PLANS, PlanConfig } from "@/lib/plans";
 import {
   ArrowLeft,
   Check,
@@ -12,9 +13,11 @@ import {
   HardDrive,
   KeyRound,
   Loader2,
+  Mail,
   PauseCircle,
   Pencil,
   PlayCircle,
+  Plus,
   Search,
   Settings,
   Shield,
@@ -52,6 +55,12 @@ interface PaymentSettings {
   starter_price_inr: number;
   pro_price_inr: number;
   annual_discount_pct: number;
+  smtp_host?: string;
+  smtp_port?: number;
+  smtp_user?: string;
+  smtp_pass?: string;
+  smtp_from_name?: string;
+  plans_json?: PlanConfig[];
 }
 
 interface UserProfile {
@@ -414,7 +423,9 @@ export default function AdminPage() {
     }
     if (action === "approve" && d.credentials) {
       setCreatedCreds(d.credentials);
-      setNotice(`Approved order & created account for ${d.credentials.email}`);
+      setNotice(
+        `Approved order & created account for ${d.credentials.email} — ${d.emailStatus || ""}`
+      );
       await fetchUsers(token);
     }
     await fetchOrdersAndSettings(token);
@@ -659,125 +670,310 @@ export default function AdminPage() {
         )}
 
         {activeTab === "settings" && (
-          <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm">
-            <h2 className="text-base font-semibold flex items-center gap-2 mb-5">
-              <CreditCard className="w-4 h-4 text-blue-600" />
-              Payment Gateway & Plan Pricing
-            </h2>
-            <form onSubmit={handleSaveSettings} className="space-y-6 max-w-2xl">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div>
-                  <label className="block text-xs font-medium mb-1">Starter Price (₹/mo)</label>
-                  <input
-                    type="number"
-                    value={paySettings.starter_price_inr}
-                    onChange={(e) =>
-                      setPaySettings({ ...paySettings, starter_price_inr: Number(e.target.value) })
-                    }
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-                  />
+          <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-8">
+            <form onSubmit={handleSaveSettings} className="space-y-8">
+              {/* Editable Plans Catalogue */}
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-base font-semibold flex items-center gap-2">
+                    <CreditCard className="w-4 h-4 text-blue-600" />
+                    Plans & Pricing Catalogue
+                  </h2>
+                  <div className="flex items-center gap-3">
+                    <label className="text-xs font-medium flex items-center gap-2">
+                      Annual Discount (%):
+                      <input
+                        type="number"
+                        value={paySettings.annual_discount_pct}
+                        onChange={(e) =>
+                          setPaySettings({
+                            ...paySettings,
+                            annual_discount_pct: Number(e.target.value),
+                          })
+                        }
+                        className="w-20 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const current = paySettings.plans_json || DEFAULT_PLANS;
+                        setPaySettings({
+                          ...paySettings,
+                          plans_json: [
+                            ...current,
+                            {
+                              id: `plan_${Date.now()}`,
+                              name: "New Plan",
+                              badge: "New",
+                              quotaLabel: "100 GB Index",
+                              quotaGb: 100,
+                              priceInr: 299,
+                              desc: "Custom plan description",
+                              perks: ["Private Telegram vault", "Google Drive UI"],
+                              highlight: false,
+                            },
+                          ],
+                        });
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400 text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Add Plan
+                    </button>
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-xs font-medium mb-1">Pro Unlimited (₹/mo)</label>
-                  <input
-                    type="number"
-                    value={paySettings.pro_price_inr}
-                    onChange={(e) =>
-                      setPaySettings({ ...paySettings, pro_price_inr: Number(e.target.value) })
-                    }
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium mb-1">Annual Discount (%)</label>
-                  <input
-                    type="number"
-                    value={paySettings.annual_discount_pct}
-                    onChange={(e) =>
-                      setPaySettings({ ...paySettings, annual_discount_pct: Number(e.target.value) })
-                    }
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-                  />
+
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                  {(paySettings.plans_json || DEFAULT_PLANS).map((plan, idx) => {
+                    const updatePlan = (patch: Partial<PlanConfig>) => {
+                      const list = [...(paySettings.plans_json || DEFAULT_PLANS)];
+                      list[idx] = { ...list[idx], ...patch };
+                      setPaySettings({ ...paySettings, plans_json: list });
+                    };
+                    return (
+                      <div
+                        key={plan.id || idx}
+                        className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2.5 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <input
+                            type="text"
+                            value={plan.name}
+                            onChange={(e) => updatePlan({ name: e.target.value })}
+                            placeholder="Plan Name"
+                            className="font-semibold px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 w-full"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const list = (paySettings.plans_json || DEFAULT_PLANS).filter(
+                                (_, i) => i !== idx
+                              );
+                              setPaySettings({ ...paySettings, plans_json: list });
+                            }}
+                            className="p-1.5 rounded-lg text-red-500 hover:bg-red-50 dark:hover:bg-red-950/60 cursor-pointer"
+                            title="Remove plan"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <input
+                            type="text"
+                            value={plan.badge}
+                            onChange={(e) => updatePlan({ badge: e.target.value })}
+                            placeholder="Badge (e.g. Popular)"
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          />
+                          <input
+                            type="number"
+                            min="0"
+                            value={plan.priceInr}
+                            onChange={(e) => updatePlan({ priceInr: Number(e.target.value) })}
+                            placeholder="Price ₹/mo (0=Custom)"
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <input
+                            type="text"
+                            value={plan.quotaLabel}
+                            onChange={(e) => updatePlan({ quotaLabel: e.target.value })}
+                            placeholder="Label (e.g. 50 GB)"
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          />
+                          <input
+                            type="number"
+                            min="0"
+                            value={plan.quotaGb ?? ""}
+                            onChange={(e) =>
+                              updatePlan({
+                                quotaGb: e.target.value ? Number(e.target.value) : null,
+                              })
+                            }
+                            placeholder="Quota GB (empty=∞)"
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          />
+                        </div>
+
+                        <input
+                          type="text"
+                          value={plan.desc}
+                          onChange={(e) => updatePlan({ desc: e.target.value })}
+                          placeholder="Short description"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+
+                        <textarea
+                          rows={3}
+                          value={plan.perks.join("\n")}
+                          onChange={(e) =>
+                            updatePlan({
+                              perks: e.target.value
+                                .split("\n")
+                                .map((s) => s.trim())
+                                .filter(Boolean),
+                            })
+                          }
+                          placeholder="One feature per line"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={plan.highlight}
+                            onChange={(e) => updatePlan({ highlight: e.target.checked })}
+                          />
+                          Highlight as Most Popular
+                        </label>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
-                <label className="flex items-center gap-2 text-sm font-semibold cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={paySettings.enable_static_upi}
-                    onChange={(e) =>
-                      setPaySettings({ ...paySettings, enable_static_upi: e.target.checked })
-                    }
-                  />
-                  Enable Static UPI QR + UTR (0% Fee)
-                </label>
-                <input
-                  type="text"
-                  value={paySettings.upi_id}
-                  onChange={(e) => setPaySettings({ ...paySettings, upi_id: e.target.value })}
-                  placeholder="Your UPI ID (e.g. name@okaxis)"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-                />
-                <div className="flex items-center gap-4">
-                  <label className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer">
-                    <Upload className="w-3.5 h-3.5" />
-                    Upload UPI QR Image
+              {/* Payment Gateways */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
+                  <label className="flex items-center gap-2 text-sm font-semibold cursor-pointer">
                     <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) => handleQrUpload(e.target.files?.[0] || null)}
+                      type="checkbox"
+                      checked={paySettings.enable_static_upi}
+                      onChange={(e) =>
+                        setPaySettings({ ...paySettings, enable_static_upi: e.target.checked })
+                      }
                     />
+                    Enable Static UPI QR + UTR (0% Fee)
                   </label>
-                  {paySettings.upi_qr_url && (
-                    <img
-                      src={paySettings.upi_qr_url}
-                      alt="UPI QR"
-                      className="w-16 h-16 rounded-lg border bg-white object-contain"
+                  <input
+                    type="text"
+                    value={paySettings.upi_id}
+                    onChange={(e) => setPaySettings({ ...paySettings, upi_id: e.target.value })}
+                    placeholder="Your UPI ID (e.g. name@okaxis)"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                  />
+                  <div className="flex items-center gap-4">
+                    <label className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      Upload UPI QR Image
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => handleQrUpload(e.target.files?.[0] || null)}
+                      />
+                    </label>
+                    {paySettings.upi_qr_url && (
+                      <img
+                        src={paySettings.upi_qr_url}
+                        alt="UPI QR"
+                        className="w-16 h-16 rounded-lg border bg-white object-contain"
+                      />
+                    )}
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
+                  <label className="flex items-center gap-2 text-sm font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={paySettings.enable_razorpay}
+                      onChange={(e) =>
+                        setPaySettings({ ...paySettings, enable_razorpay: e.target.checked })
+                      }
                     />
-                  )}
+                    Enable Razorpay
+                  </label>
+                  <input
+                    type="text"
+                    value={paySettings.razorpay_key_id}
+                    onChange={(e) =>
+                      setPaySettings({ ...paySettings, razorpay_key_id: e.target.value })
+                    }
+                    placeholder="Razorpay Key ID (rzp_live_...)"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                  />
+                  <input
+                    type="password"
+                    value={paySettings.razorpay_key_secret}
+                    onChange={(e) =>
+                      setPaySettings({ ...paySettings, razorpay_key_secret: e.target.value })
+                    }
+                    placeholder="Razorpay Key Secret"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                  />
                 </div>
               </div>
 
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
-                <label className="flex items-center gap-2 text-sm font-semibold cursor-pointer">
+              {/* Email / SMTP Settings for Automated Welcome Email */}
+              <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
+                <h3 className="text-sm font-semibold flex items-center gap-2">
+                  <Mail className="w-4 h-4 text-blue-600" />
+                  Welcome Email Settings (Auto-sent on Order Approval)
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  For Gmail, use host <code>smtp.gmail.com</code>, port <code>587</code>, your Gmail address, and a 16-character <strong>Google App Password</strong>.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   <input
-                    type="checkbox"
-                    checked={paySettings.enable_razorpay}
+                    type="text"
+                    value={paySettings.smtp_host || "smtp.gmail.com"}
                     onChange={(e) =>
-                      setPaySettings({ ...paySettings, enable_razorpay: e.target.checked })
+                      setPaySettings({ ...paySettings, smtp_host: e.target.value })
                     }
+                    placeholder="SMTP Host (smtp.gmail.com)"
+                    className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
                   />
-                  Enable Razorpay
-                </label>
-                <input
-                  type="text"
-                  value={paySettings.razorpay_key_id}
-                  onChange={(e) =>
-                    setPaySettings({ ...paySettings, razorpay_key_id: e.target.value })
-                  }
-                  placeholder="Razorpay Key ID (rzp_live_...)"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-                />
-                <input
-                  type="password"
-                  value={paySettings.razorpay_key_secret}
-                  onChange={(e) =>
-                    setPaySettings({ ...paySettings, razorpay_key_secret: e.target.value })
-                  }
-                  placeholder="Razorpay Key Secret"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-                />
+                  <input
+                    type="number"
+                    value={paySettings.smtp_port || 587}
+                    onChange={(e) =>
+                      setPaySettings({ ...paySettings, smtp_port: Number(e.target.value) })
+                    }
+                    placeholder="SMTP Port (587)"
+                    className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                  />
+                  <input
+                    type="text"
+                    value={paySettings.smtp_from_name || ""}
+                    onChange={(e) =>
+                      setPaySettings({ ...paySettings, smtp_from_name: e.target.value })
+                    }
+                    placeholder="Sender Name (e.g. TeleDrive)"
+                    className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                  />
+                  <input
+                    type="email"
+                    value={paySettings.smtp_user || ""}
+                    onChange={(e) =>
+                      setPaySettings({ ...paySettings, smtp_user: e.target.value })
+                    }
+                    placeholder="SMTP Email (your@gmail.com)"
+                    className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                  />
+                  <input
+                    type="password"
+                    value={paySettings.smtp_pass || ""}
+                    onChange={(e) =>
+                      setPaySettings({ ...paySettings, smtp_pass: e.target.value })
+                    }
+                    placeholder="SMTP App Password"
+                    className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm sm:col-span-2"
+                  />
+                </div>
               </div>
 
               <button
                 type="submit"
                 disabled={savingSettings}
-                className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
+                className="px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
               >
                 {savingSettings && <Loader2 className="w-4 h-4 animate-spin" />}
-                Save Payment Settings
+                Save All Plan, Payment & Email Settings
               </button>
             </form>
           </section>

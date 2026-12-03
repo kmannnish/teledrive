@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
+import { DEFAULT_PLANS, PlanConfig } from "@/lib/plans";
+import { sendWelcomeEmail } from "@/lib/mailer";
 
 async function requireAdmin(req: NextRequest) {
   const authHeader = req.headers.get("authorization");
@@ -46,18 +48,32 @@ export async function GET(req: NextRequest) {
 
   return NextResponse.json({
     orders: orders || [],
-    settings: settings || {
-      id: 1,
-      enable_static_upi: true,
-      upi_id: "",
-      upi_qr_url: "",
-      enable_razorpay: false,
-      razorpay_key_id: "",
-      razorpay_key_secret: "",
-      starter_price_inr: 199,
-      pro_price_inr: 499,
-      annual_discount_pct: 25,
-    },
+    settings: settings
+      ? {
+          ...settings,
+          plans_json:
+            Array.isArray(settings.plans_json) && settings.plans_json.length > 0
+              ? settings.plans_json
+              : DEFAULT_PLANS,
+        }
+      : {
+          id: 1,
+          enable_static_upi: true,
+          upi_id: "",
+          upi_qr_url: "",
+          enable_razorpay: false,
+          razorpay_key_id: "",
+          razorpay_key_secret: "",
+          starter_price_inr: 199,
+          pro_price_inr: 499,
+          annual_discount_pct: 25,
+          smtp_host: "smtp.gmail.com",
+          smtp_port: 587,
+          smtp_user: "",
+          smtp_pass: "",
+          smtp_from_name: "",
+          plans_json: DEFAULT_PLANS,
+        },
   });
 }
 
@@ -119,13 +135,27 @@ export async function POST(req: NextRequest) {
           : 30;
     const expiresAt = new Date(Date.now() + days * 86400 * 1000).toISOString();
 
+    const { data: settingsRow } = await auth.supabaseAdmin
+      .from("app_settings")
+      .select("*")
+      .eq("id", 1)
+      .maybeSingle();
+
+    const plans: PlanConfig[] =
+      Array.isArray(settingsRow?.plans_json) && settingsRow.plans_json.length > 0
+        ? settingsRow.plans_json
+        : DEFAULT_PLANS;
+    const matchedPlan = plans.find((p) => p.name === order.plan_name);
+
     const GB = 1024 * 1024 * 1024;
-    const quotaBytes =
-      typeof customQuotaGb === "number" && customQuotaGb > 0
-        ? Math.round(customQuotaGb * GB)
-        : order.plan_name === "Starter"
-          ? 50 * GB
-          : null;
+    let quotaBytes: number | null = null;
+    if (typeof customQuotaGb === "number" && customQuotaGb > 0) {
+      quotaBytes = Math.round(customQuotaGb * GB);
+    } else if (matchedPlan?.quotaGb && matchedPlan.quotaGb > 0) {
+      quotaBytes = Math.round(matchedPlan.quotaGb * GB);
+    } else if (order.plan_name === "Starter") {
+      quotaBytes = 50 * GB;
+    }
 
     const { data: created, error: createErr } = await auth.supabaseAdmin.auth.admin.createUser({
       email: order.customer_email,
@@ -154,12 +184,33 @@ export async function POST(req: NextRequest) {
       .update({ status: "approved" })
       .eq("id", orderId);
 
+    const emailResult = await sendWelcomeEmail(
+      {
+        smtp_host: settingsRow?.smtp_host,
+        smtp_port: settingsRow?.smtp_port,
+        smtp_user: settingsRow?.smtp_user,
+        smtp_pass: settingsRow?.smtp_pass,
+        smtp_from_name: settingsRow?.smtp_from_name,
+      },
+      {
+        toEmail: order.customer_email,
+        customerName: order.customer_name,
+        password: generatedPassword,
+        planName: order.plan_name,
+        quotaLabel: matchedPlan?.quotaLabel || (quotaBytes ? `${Math.round(quotaBytes / GB)} GB` : "Unlimited"),
+        expiresAt,
+        appUrl: req.nextUrl.origin,
+      }
+    );
+
     return NextResponse.json({
       success: true,
       credentials: {
         email: order.customer_email,
         password: generatedPassword,
       },
+      emailSent: emailResult.sent,
+      emailStatus: emailResult.message,
     });
   }
 

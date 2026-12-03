@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
+import { DEFAULT_PLANS } from "@/lib/plans";
 
 export async function GET() {
   try {
@@ -8,36 +9,33 @@ export async function GET() {
     const { data, error } = await supabaseAdmin
       .from("app_settings")
       .select(
-        "enable_static_upi, upi_id, upi_qr_url, enable_razorpay, razorpay_key_id, starter_price_inr, pro_price_inr, annual_discount_pct"
+        "enable_static_upi, upi_id, upi_qr_url, enable_razorpay, razorpay_key_id, starter_price_inr, pro_price_inr, annual_discount_pct, plans_json"
       )
       .eq("id", 1)
       .maybeSingle();
 
-    if (error) {
-      return NextResponse.json({
-        settings: {
-          enable_static_upi: true,
-          upi_id: "",
-          upi_qr_url: "",
-          enable_razorpay: false,
-          razorpay_key_id: "",
-          starter_price_inr: 199,
-          pro_price_inr: 499,
-          annual_discount_pct: 25,
-        },
-      });
+    const fallback = {
+      enable_static_upi: true,
+      upi_id: "",
+      upi_qr_url: "",
+      enable_razorpay: false,
+      razorpay_key_id: "",
+      starter_price_inr: 199,
+      pro_price_inr: 499,
+      annual_discount_pct: 25,
+      plans_json: DEFAULT_PLANS,
+    };
+
+    if (error || !data) {
+      return NextResponse.json({ settings: fallback });
     }
 
     return NextResponse.json({
-      settings: data || {
-        enable_static_upi: true,
-        upi_id: "",
-        upi_qr_url: "",
-        enable_razorpay: false,
-        razorpay_key_id: "",
-        starter_price_inr: 199,
-        pro_price_inr: 499,
-        annual_discount_pct: 25,
+      settings: {
+        ...data,
+        plans_json: Array.isArray(data.plans_json) && data.plans_json.length > 0
+          ? data.plans_json
+          : DEFAULT_PLANS,
       },
     });
   } catch {

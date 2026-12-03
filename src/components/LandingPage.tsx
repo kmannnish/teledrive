@@ -22,6 +22,7 @@ import {
   Zap,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { DEFAULT_PLANS, PlanConfig } from "@/lib/plans";
 
 interface StoreSettings {
   enable_static_upi: boolean;
@@ -32,6 +33,7 @@ interface StoreSettings {
   starter_price_inr: number;
   pro_price_inr: number;
   annual_discount_pct: number;
+  plans_json?: PlanConfig[];
 }
 
 const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME || "TeleDrive";
@@ -403,18 +405,16 @@ export default function LandingPage() {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          {PLANS.map((plan) => {
-            const baseMonthly =
-              plan.name === "Starter"
-                ? storeSettings.starter_price_inr
-                : plan.name === "Pro Unlimited"
-                  ? storeSettings.pro_price_inr
-                  : 0;
+          {(storeSettings.plans_json && storeSettings.plans_json.length > 0
+            ? storeSettings.plans_json
+            : DEFAULT_PLANS
+          ).map((plan) => {
+            const baseMonthly = plan.priceInr;
             const displayPrice = baseMonthly > 0 ? calcPrice(baseMonthly) : 0;
 
             return (
               <div
-                key={plan.name}
+                key={plan.id || plan.name}
                 className={`rounded-3xl p-7 border flex flex-col justify-between ${
                   plan.highlight
                     ? "bg-blue-600 text-white border-blue-500 shadow-xl shadow-blue-600/20"
@@ -447,7 +447,7 @@ export default function LandingPage() {
                       plan.highlight ? "text-blue-100" : "text-blue-600 dark:text-blue-400"
                     }`}
                   >
-                    {plan.quota}
+                    {plan.quotaLabel}
                   </p>
                   <p
                     className={`text-xs mb-6 ${
