@@ -8,9 +8,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.drinkless.tdlib.Client
 import org.drinkless.tdlib.TdApi
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 sealed class TgAuthState {
     data object Initializing : TgAuthState()
@@ -28,6 +30,7 @@ class TelegramService private constructor(private val appContext: Context) {
     val authState: StateFlow<TgAuthState> = _authState
 
     private var client: Client? = null
+    private val pendingSends = ConcurrentHashMap<Long, CompletableDeferred<Result<Pair<Long, String>>>>()
 
     init {
         initClient()
@@ -44,19 +47,39 @@ class TelegramService private constructor(private val appContext: Context) {
     }
 
     private fun handleUpdate(obj: TdApi.Object) {
-        if (obj is TdApi.UpdateAuthorizationState) {
-            when (obj.authorizationState) {
-                is TdApi.AuthorizationStateWaitTdlibParameters -> sendTdlibParams()
-                is TdApi.AuthorizationStateWaitPhoneNumber -> _authState.value = TgAuthState.WaitPhone
-                is TdApi.AuthorizationStateWaitCode -> _authState.value = TgAuthState.WaitCode
-                is TdApi.AuthorizationStateWaitPassword -> _authState.value = TgAuthState.WaitPassword
-                is TdApi.AuthorizationStateReady -> _authState.value = TgAuthState.Ready
-                is TdApi.AuthorizationStateClosed -> {
-                    client = null
-                    initClient()
+        when (obj) {
+            is TdApi.UpdateAuthorizationState -> {
+                when (obj.authorizationState) {
+                    is TdApi.AuthorizationStateWaitTdlibParameters -> sendTdlibParams()
+                    is TdApi.AuthorizationStateWaitPhoneNumber -> _authState.value = TgAuthState.WaitPhone
+                    is TdApi.AuthorizationStateWaitCode -> _authState.value = TgAuthState.WaitCode
+                    is TdApi.AuthorizationStateWaitPassword -> _authState.value = TgAuthState.WaitPassword
+                    is TdApi.AuthorizationStateReady -> _authState.value = TgAuthState.Ready
+                    is TdApi.AuthorizationStateClosed -> {
+                        client = null
+                        initClient()
+                    }
                 }
             }
+            is TdApi.UpdateMessageSendSucceeded -> {
+                val deferred = pendingSends.remove(obj.oldMessageId)
+                val msg = obj.message
+                val remoteId = extractRemoteFileId(msg) ?: msg.id.toString()
+                deferred?.complete(Result.success(msg.id to remoteId))
+            }
+            is TdApi.UpdateMessageSendFailed -> {
+                val deferred = pendingSends.remove(obj.oldMessageId)
+                deferred?.complete(Result.failure(Exception(obj.error.message ?: "Telegram send failed")))
+            }
         }
+    }
+
+    private fun extractRemoteFileId(msg: TdApi.Message): String? = when (val c = msg.content) {
+        is TdApi.MessageDocument -> c.document.document.remote.id
+        is TdApi.MessagePhoto -> c.photo.sizes.lastOrNull()?.photo?.remote?.id
+        is TdApi.MessageVideo -> c.video.video.remote.id
+        is TdApi.MessageAudio -> c.audio.audio.remote.id
+        else -> null
     }
 
     private fun sendTdlibParams() {
@@ -101,6 +124,42 @@ class TelegramService private constructor(private val appContext: Context) {
             deferred.await()
         }
 
+    /**
+     * Converts positive GramJS channel IDs (e.g. 2345678901) to TDLib channel chatIds (-1002345678901)
+     * and ensures TDLib has loaded the chat in its local cache.
+     */
+    suspend fun resolveChatId(rawChannelId: Long): Result<Long> = withContext(Dispatchers.IO) {
+        val candidates = if (rawChannelId > 0L) {
+            listOf("-100$rawChannelId".toLong(), rawChannelId)
+        } else {
+            listOf(rawChannelId)
+        }
+
+        for (cid in candidates) {
+            val res = sendAwait(TdApi.GetChat(cid))
+            if (res.isSuccess) return@withContext Result.success(cid)
+        }
+
+        // Fallback: load chat list then retry GetChat
+        sendAwait(TdApi.LoadChats(TdApi.ChatListMain(), 100))
+        for (cid in candidates) {
+            val res = sendAwait(TdApi.GetChat(cid))
+            if (res.isSuccess) return@withContext Result.success(cid)
+        }
+
+        Result.failure(Exception("Channel $rawChannelId not found in your Telegram account"))
+    }
+
+    suspend fun getChannelTitle(rawChannelId: Long): Result<String> = withContext(Dispatchers.IO) {
+        val chatId = resolveChatId(rawChannelId).getOrElse { return@withContext Result.failure(it) }
+        sendAwait(TdApi.GetChat(chatId)).map { it.title }
+    }
+
+    suspend fun renameChannel(rawChannelId: Long, newTitle: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val chatId = resolveChatId(rawChannelId).getOrElse { return@withContext Result.failure(it) }
+        sendAwait(TdApi.SetChatTitle(chatId, newTitle.trim())).map { }
+    }
+
     suspend fun sendPhoneNumber(phone: String): Result<Unit> =
         sendAwait(TdApi.SetAuthenticationPhoneNumber(phone.trim(), null)).map { }
 
@@ -111,7 +170,8 @@ class TelegramService private constructor(private val appContext: Context) {
         sendAwait(TdApi.CheckAuthenticationPassword(password)).map { }
 
     suspend fun listChannels(): Result<List<TgChannel>> = withContext(Dispatchers.IO) {
-        val chatsRes = sendAwait(TdApi.GetChats(TdApi.ChatListMain(), 50))
+        sendAwait(TdApi.LoadChats(TdApi.ChatListMain(), 100))
+        val chatsRes = sendAwait(TdApi.GetChats(TdApi.ChatListMain(), 100))
         if (chatsRes.isFailure) return@withContext Result.failure(chatsRes.exceptionOrNull()!!)
         val chatIds = chatsRes.getOrThrow().chatIds
         val channels = mutableListOf<TgChannel>()
@@ -141,26 +201,35 @@ class TelegramService private constructor(private val appContext: Context) {
     }
 
     suspend fun uploadFile(
-        chatId: Long,
+        rawChannelId: Long,
         localFile: File,
         caption: String
     ): Result<Pair<Long, String>> = withContext(Dispatchers.IO) {
+        val chatId = resolveChatId(rawChannelId).getOrElse { return@withContext Result.failure(it) }
         val inputDoc = TdApi.InputMessageDocument().apply {
             document = TdApi.InputFileLocal(localFile.absolutePath)
             this.caption = TdApi.FormattedText(caption, null)
             disableContentTypeDetection = false
         }
-        val res = sendAwait(
+        val pendingMsg = sendAwait(
             TdApi.SendMessage(chatId, null, null, null, null, inputDoc)
-        )
-        res.map { msg ->
-            val remoteId = (msg.content as? TdApi.MessageDocument)?.document?.document?.remote?.id ?: msg.id.toString()
-            msg.id to remoteId
+        ).getOrElse { return@withContext Result.failure(it) }
+
+        val deferred = CompletableDeferred<Result<Pair<Long, String>>>()
+        pendingSends[pendingMsg.id] = deferred
+
+        val finalResult = withTimeoutOrNull(10 * 60 * 1000L) {
+            deferred.await()
+        } ?: run {
+            pendingSends.remove(pendingMsg.id)
+            Result.failure(Exception("Upload timed out"))
         }
+        finalResult
     }
 
-    suspend fun downloadMessageFile(chatId: Long, messageId: Long): Result<File> =
+    suspend fun downloadMessageFile(rawChannelId: Long, messageId: Long): Result<File> =
         withContext(Dispatchers.IO) {
+            val chatId = resolveChatId(rawChannelId).getOrElse { return@withContext Result.failure(it) }
             val msg = sendAwait(TdApi.GetMessage(chatId, messageId)).getOrElse {
                 return@withContext Result.failure(it)
             }
@@ -181,6 +250,23 @@ class TelegramService private constructor(private val appContext: Context) {
             } else {
                 Result.success(File(path))
             }
+        }
+
+    suspend fun downloadThumbnailFile(rawChannelId: Long, messageId: Long): File? =
+        withContext(Dispatchers.IO) {
+            val chatId = resolveChatId(rawChannelId).getOrNull() ?: return@withContext null
+            val msg = sendAwait(TdApi.GetMessage(chatId, messageId)).getOrNull() ?: return@withContext null
+            val thumbFileId = when (val c = msg.content) {
+                is TdApi.MessageDocument -> c.document.thumbnail?.file?.id ?: c.document.document.id
+                is TdApi.MessagePhoto -> c.photo.sizes.firstOrNull()?.photo?.id
+                is TdApi.MessageVideo -> c.video.thumbnail?.file?.id
+                else -> null
+            } ?: return@withContext null
+
+            val downloaded = sendAwait(TdApi.DownloadFile(thumbFileId, 1, 0L, 0L, true)).getOrNull()
+                ?: return@withContext null
+            val path = downloaded.local.path
+            if (path.isNullOrBlank()) null else File(path)
         }
 
     companion object {

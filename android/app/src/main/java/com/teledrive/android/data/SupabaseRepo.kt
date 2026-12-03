@@ -10,6 +10,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 data class UserProfile(
@@ -69,10 +70,15 @@ class SupabaseRepo(context: Context) {
         get() = prefs.getString("channel_id", null)
         set(value) { prefs.edit().putString("channel_id", value).apply() }
 
+    var appDisplayName: String
+        get() = prefs.getString("app_display_name", "TeleDrive") ?: "TeleDrive"
+        set(value) { prefs.edit().putString("app_display_name", value.ifBlank { "TeleDrive" }).apply() }
+
     fun isSignedIn(): Boolean = !accessToken.isNullOrBlank() && !userId.isNullOrBlank()
 
     fun signOut() {
-        prefs.edit().clear().apply()
+        val customName = appDisplayName
+        prefs.edit().clear().putString("app_display_name", customName).apply()
     }
 
     private fun authHeaders(builder: Request.Builder): Request.Builder {
@@ -118,6 +124,25 @@ class SupabaseRepo(context: Context) {
             }
             channelId = profile.telegramChannelId
             Result.success(profile)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendPasswordReset(email: String): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val body = JSONObject().put("email", email.trim()).toString().toRequestBody(jsonType)
+            val req = Request.Builder()
+                .url("$baseUrl/auth/v1/recover")
+                .addHeader("apikey", anonKey)
+                .post(body)
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(Exception("Reset email failed (${resp.code})"))
+                }
+                Result.success(Unit)
+            }
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -177,10 +202,13 @@ class SupabaseRepo(context: Context) {
         }
     }
 
-    suspend fun updateTelegramChannel(newChannelId: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun updateTelegramChannel(newChannelId: String?): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val uid = userId ?: return@withContext Result.failure(Exception("Not signed in"))
-            val body = JSONObject().put("telegram_channel_id", newChannelId).toString().toRequestBody(jsonType)
+            val body = JSONObject().apply {
+                if (newChannelId != null) put("telegram_channel_id", newChannelId)
+                else put("telegram_channel_id", JSONObject.NULL)
+            }.toString().toRequestBody(jsonType)
             val req = authHeaders(
                 Request.Builder()
                     .url("$baseUrl/rest/v1/profiles?id=eq.$uid")
@@ -206,22 +234,61 @@ class SupabaseRepo(context: Context) {
             client.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) return@withContext Result.failure(Exception("Folders error (${resp.code})"))
-                val arr = JSONArray(raw)
-                val out = buildList {
-                    for (i in 0 until arr.length()) {
-                        val o = arr.getJSONObject(i)
-                        add(
-                            DriveFolder(
-                                id = o.getString("id"),
-                                parentId = if (o.isNull("parent_id")) null else o.optString("parent_id"),
-                                name = o.getString("name"),
-                                createdAt = o.optString("created_at")
-                            )
-                        )
-                    }
-                }
-                Result.success(out)
+                Result.success(parseFolders(raw))
             }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun listAllFolders(): Result<List<DriveFolder>> = withContext(Dispatchers.IO) {
+        try {
+            val uid = userId ?: return@withContext Result.failure(Exception("Not signed in"))
+            val req = authHeaders(
+                Request.Builder().url("$baseUrl/rest/v1/folders?user_id=eq.$uid&is_trashed=eq.false&order=name.asc")
+            ).get().build()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) return@withContext Result.failure(Exception("Folders error (${resp.code})"))
+                Result.success(parseFolders(raw))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun parseFolders(raw: String): List<DriveFolder> {
+        val arr = JSONArray(raw)
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                add(
+                    DriveFolder(
+                        id = o.getString("id"),
+                        parentId = if (o.isNull("parent_id")) null else o.optString("parent_id"),
+                        name = o.getString("name"),
+                        createdAt = o.optString("created_at")
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun findOrCreateFolder(name: String, parentId: String?): Result<DriveFolder> = withContext(Dispatchers.IO) {
+        try {
+            val uid = userId ?: return@withContext Result.failure(Exception("Not signed in"))
+            val parentFilter = if (parentId == null) "parent_id=is.null" else "parent_id=eq.$parentId"
+            val encodedName = URLEncoder.encode(name.trim(), "UTF-8")
+            val req = authHeaders(
+                Request.Builder().url("$baseUrl/rest/v1/folders?user_id=eq.$uid&$parentFilter&name=eq.$encodedName&is_trashed=eq.false&limit=1")
+            ).get().build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val existing = parseFolders(resp.body?.string().orEmpty())
+                    if (existing.isNotEmpty()) return@withContext Result.success(existing.first())
+                }
+            }
+            createFolder(name, parentId)
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -246,15 +313,45 @@ class SupabaseRepo(context: Context) {
             client.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) return@withContext Result.failure(Exception("Create folder error (${resp.code})"))
-                val o = JSONArray(raw).getJSONObject(0)
-                Result.success(
-                    DriveFolder(
-                        id = o.getString("id"),
-                        parentId = if (o.isNull("parent_id")) null else o.optString("parent_id"),
-                        name = o.getString("name"),
-                        createdAt = o.optString("created_at")
-                    )
-                )
+                Result.success(parseFolders(raw).first())
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun renameFolder(folderId: String, newName: String): Result<Unit> =
+        patchTable("folders", folderId, JSONObject().put("name", newName.trim()))
+
+    suspend fun moveFolder(folderId: String, newParentId: String?): Result<Unit> =
+        patchTable("folders", folderId, JSONObject().apply {
+            if (newParentId != null) put("parent_id", newParentId) else put("parent_id", JSONObject.NULL)
+        })
+
+    suspend fun trashFolder(folderId: String): Result<Unit> =
+        patchTable("folders", folderId, JSONObject().put("is_trashed", true))
+
+    suspend fun renameFile(fileId: String, newName: String): Result<Unit> =
+        patchTable("files", fileId, JSONObject().put("name", newName.trim()))
+
+    suspend fun moveFile(fileId: String, newFolderId: String?): Result<Unit> =
+        patchTable("files", fileId, JSONObject().apply {
+            if (newFolderId != null) put("folder_id", newFolderId) else put("folder_id", JSONObject.NULL)
+        })
+
+    suspend fun trashFile(fileId: String): Result<Unit> =
+        patchTable("files", fileId, JSONObject().put("is_trashed", true))
+
+    private suspend fun patchTable(table: String, id: String, payload: JSONObject): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val req = authHeaders(
+                Request.Builder()
+                    .url("$baseUrl/rest/v1/$table?id=eq.$id")
+                    .addHeader("Prefer", "return=minimal")
+            ).patch(payload.toString().toRequestBody(jsonType)).build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext Result.failure(Exception("Update $table failed (${resp.code})"))
+                Result.success(Unit)
             }
         } catch (e: Exception) {
             Result.failure(e)
