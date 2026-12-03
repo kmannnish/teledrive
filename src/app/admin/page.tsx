@@ -189,15 +189,18 @@ export default function AdminPage() {
   }, []);
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => {
-      if (!data.session) {
+    async function initAdmin() {
+      const { data: refreshed } = await supabase.auth.refreshSession();
+      const session = refreshed.session || (await supabase.auth.getSession()).data.session;
+      if (!session?.access_token) {
         router.push("/login");
         return;
       }
-      setToken(data.session.access_token);
-      fetchUsers(data.session.access_token);
-      fetchOrdersAndSettings(data.session.access_token);
-    });
+      setToken(session.access_token);
+      fetchUsers(session.access_token);
+      fetchOrdersAndSettings(session.access_token);
+    }
+    initAdmin();
   }, [router, fetchUsers, fetchOrdersAndSettings]);
 
   function randomPass() {
