@@ -45,6 +45,20 @@ jobs:
             echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/release.jks
           fi
 
+      - name: Verify App Config Secrets
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: |
+          for var in SUPABASE_URL SUPABASE_ANON_KEY TELEGRAM_API_ID TELEGRAM_API_HASH; do
+            if [ -z "${!var}" ]; then
+              echo "ERROR: GitHub Secret $var is missing! Add it in Repo Settings -> Secrets and variables -> Actions."
+              exit 1
+            fi
+          done
+
       - name: Build Release APK
         working-directory: android
         env:
