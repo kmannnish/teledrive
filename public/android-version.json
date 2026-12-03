@@ -1,10 +1,10 @@
 {
-  "versionCode": 5,
-  "versionName": "1.3.0",
+  "versionCode": 6,
+  "versionName": "1.4.0",
   "apkUrl": "https://github.com/kmannnish/teledrive/releases/latest/download/TeleDrive.apk",
   "whatsNew": [
-    "Added 4 bottom tabs in order: Recent, Starred, My Drive, Auto Sync",
-    "Google Drive–style right slide-over Profile panel with top-right Close button",
-    "Added Sync from Telegram button to import files uploaded directly inside Telegram"
+    "Hierarchical folder tree in Move dialog (indented subfolders, prevents moving into self)",
+    "Long-press or tap Select icon for Multi-Select Mode",
+    "Bulk actions for selected files & folders: Download, Star, Move, Trash, Restore, Delete Forever"
   ]
 }

@@ -19,9 +19,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -1043,6 +1046,7 @@ fun FileThumbnail(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DriveScreen(
     repo: SupabaseRepo,
@@ -1080,8 +1084,25 @@ fun DriveScreen(
     var renameTarget by remember { mutableStateOf<Triple<Boolean, String, String>?>(null) }
     var renameInput by remember { mutableStateOf("") }
     var moveTarget by remember { mutableStateOf<Triple<Boolean, String, String>?>(null) }
+    var bulkMoveActive by remember { mutableStateOf(false) }
     var allFoldersForMove by remember { mutableStateOf<List<DriveFolder>>(emptyList()) }
     var detailsTarget by remember { mutableStateOf<Pair<String, List<Pair<String, String>>>?>(null) }
+    var selectedFolderIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedFileIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val isSelecting = selectedFolderIds.isNotEmpty() || selectedFileIds.isNotEmpty()
+
+    fun clearSelection() {
+        selectedFolderIds = emptySet()
+        selectedFileIds = emptySet()
+    }
+
+    fun toggleFolderSelect(id: String) {
+        selectedFolderIds = if (id in selectedFolderIds) selectedFolderIds - id else selectedFolderIds + id
+    }
+
+    fun toggleFileSelect(id: String) {
+        selectedFileIds = if (id in selectedFileIds) selectedFileIds - id else selectedFileIds + id
+    }
 
     fun reload() {
         scope.launch {
@@ -1111,6 +1132,7 @@ fun DriveScreen(
     }
 
     LaunchedEffect(section, currentFolderId, syncProgress.lastCompletedEpochMs, channelSyncTick) {
+        clearSelection()
         reload()
     }
 
@@ -1212,42 +1234,81 @@ fun DriveScreen(
         )
     }
 
-    moveTarget?.let { (isFolder, id, name) ->
+    if (moveTarget != null || bulkMoveActive) {
+        val excludedIds = buildSet {
+            moveTarget?.let { (isFolder, id, _) -> if (isFolder) add(id) }
+            if (bulkMoveActive) addAll(selectedFolderIds)
+        }
+        val treeNodes = remember(allFoldersForMove, excludedIds) {
+            buildFolderTreeNodes(allFoldersForMove, excludedIds)
+        }
+        val moveTitle = if (bulkMoveActive) {
+            "Move ${selectedFolderIds.size + selectedFileIds.size} item(s)"
+        } else {
+            "Move \"${moveTarget!!.third}\""
+        }
+
+        fun executeMove(destFolderId: String?) {
+            val single = moveTarget
+            val isBulk = bulkMoveActive
+            val fIds = selectedFolderIds.toList()
+            val fileIds = selectedFileIds.toList()
+            moveTarget = null
+            bulkMoveActive = false
+            scope.launch {
+                if (isBulk) {
+                    fIds.forEach { repo.moveFolder(it, destFolderId) }
+                    fileIds.forEach { repo.moveFile(it, destFolderId) }
+                    clearSelection()
+                    Toast.makeText(context, "Moved ${fIds.size + fileIds.size} item(s)", Toast.LENGTH_SHORT).show()
+                } else if (single != null) {
+                    if (single.first) repo.moveFolder(single.second, destFolderId)
+                    else repo.moveFile(single.second, destFolderId)
+                }
+                reload()
+            }
+        }
+
         AlertDialog(
-            onDismissRequest = { moveTarget = null },
-            title = { Text("Move \"$name\"", fontWeight = FontWeight.Bold) },
+            onDismissRequest = {
+                moveTarget = null
+                bulkMoveActive = false
+            },
+            title = { Text(moveTitle, fontWeight = FontWeight.Bold) },
             text = {
-                LazyColumn(modifier = Modifier.heightIn(max = 280.dp)) {
+                LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
                     item {
                         ListItem(
-                            headlineContent = { Text("My Drive (Root)", fontWeight = FontWeight.Medium) },
-                            leadingContent = { Icon(Icons.Default.Home, contentDescription = null) },
-                            modifier = Modifier.clickable {
-                                moveTarget = null
-                                scope.launch {
-                                    val res = if (isFolder) repo.moveFolder(id, null) else repo.moveFile(id, null)
-                                    res.onSuccess { reload() }
-                                }
-                            }
+                            headlineContent = { Text("My Drive (Root)", fontWeight = FontWeight.SemiBold) },
+                            leadingContent = { Icon(Icons.Default.Home, contentDescription = null, tint = Color(0xFF2563EB)) },
+                            modifier = Modifier.clickable { executeMove(null) }
                         )
                     }
-                    items(allFoldersForMove.filter { it.id != id }) { dest ->
-                        ListItem(
-                            headlineContent = { Text(dest.name) },
-                            leadingContent = { Icon(Icons.Default.Folder, contentDescription = null, tint = Color(0xFFF59E0B)) },
-                            modifier = Modifier.clickable {
-                                moveTarget = null
-                                scope.launch {
-                                    val res = if (isFolder) repo.moveFolder(id, dest.id) else repo.moveFile(id, dest.id)
-                                    res.onSuccess { reload() }
-                                }
+                    items(treeNodes, key = { it.first.id }) { (dest, depth) ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { executeMove(dest.id) }
+                                .padding(start = (12 + depth * 18).dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (depth > 0) {
+                                Text("└─ ", color = Color.Gray, fontSize = 13.sp)
                             }
-                        )
+                            Icon(Icons.Default.Folder, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(dest.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (depth == 0) FontWeight.Medium else FontWeight.Normal)
+                        }
                     }
                 }
             },
             confirmButton = {},
-            dismissButton = { TextButton(onClick = { moveTarget = null }) { Text("Cancel") } }
+            dismissButton = {
+                TextButton(onClick = {
+                    moveTarget = null
+                    bulkMoveActive = false
+                }) { Text("Cancel") }
+            }
         )
     }
 
@@ -1351,6 +1412,15 @@ fun DriveScreen(
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = {
+                    if (isSelecting) clearSelection()
+                    else {
+                        selectedFolderIds = filteredFolders.map { it.id }.toSet()
+                        selectedFileIds = filteredFiles.map { it.id }.toSet()
+                    }
+                }) {
+                    Icon(Icons.Default.Checklist, contentDescription = "Select items", tint = if (isSelecting) Color(0xFF2563EB) else LocalContentColor.current)
+                }
                 IconButton(onClick = { isGridView = !isGridView }) {
                     Icon(
                         if (isGridView) Icons.Default.ViewList else Icons.Default.GridView,
@@ -1359,6 +1429,122 @@ fun DriveScreen(
                 }
                 IconButton(onClick = { reload() }) {
                     Icon(Icons.Default.Refresh, contentDescription = "Refresh")
+                }
+            }
+        }
+
+        // Bulk Action Bar when items are selected
+        if (isSelecting) {
+            Surface(
+                color = Color(0xFFDBEAFE),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp).fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { clearSelection() }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear selection", modifier = Modifier.size(18.dp))
+                        }
+                        Text(
+                            "${selectedFolderIds.size + selectedFileIds.size} selected",
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (section != DriveSection.TRASH) {
+                            if (selectedFileIds.isNotEmpty()) {
+                                IconButton(
+                                    onClick = {
+                                        val targets = files.filter { it.id in selectedFileIds }
+                                        clearSelection()
+                                        scope.launch {
+                                            Toast.makeText(context, "Downloading ${targets.size} file(s)...", Toast.LENGTH_SHORT).show()
+                                            var ok = 0
+                                            val downloadsDir = File(
+                                                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                                                "TeleDrive"
+                                            ).apply { mkdirs() }
+                                            for (f in targets) {
+                                                tg.downloadMessageFile(channelId, f.telegramMsgId).onSuccess { src ->
+                                                    src.copyTo(File(downloadsDir, f.name), overwrite = true)
+                                                    ok++
+                                                }
+                                            }
+                                            Toast.makeText(context, "Downloaded $ok/${targets.size} file(s) to Downloads/TeleDrive", Toast.LENGTH_LONG).show()
+                                        }
+                                    },
+                                    modifier = Modifier.size(36.dp)
+                                ) { Icon(Icons.Default.Download, contentDescription = "Download selected", modifier = Modifier.size(19.dp)) }
+                            }
+                            IconButton(
+                                onClick = {
+                                    val fIds = selectedFolderIds.toList()
+                                    val fiIds = selectedFileIds.toList()
+                                    clearSelection()
+                                    scope.launch {
+                                        fIds.forEach { repo.starFolder(it, true) }
+                                        fiIds.forEach { repo.starFile(it, true) }
+                                        reload()
+                                    }
+                                },
+                                modifier = Modifier.size(36.dp)
+                            ) { Icon(Icons.Default.Star, contentDescription = "Star selected", modifier = Modifier.size(19.dp)) }
+                            IconButton(
+                                onClick = {
+                                    scope.launch {
+                                        repo.listAllFolders().onSuccess { allFoldersForMove = it }
+                                        bulkMoveActive = true
+                                    }
+                                },
+                                modifier = Modifier.size(36.dp)
+                            ) { Icon(Icons.Default.DriveFileMove, contentDescription = "Move selected", modifier = Modifier.size(19.dp)) }
+                            IconButton(
+                                onClick = {
+                                    val fIds = selectedFolderIds.toList()
+                                    val fiIds = selectedFileIds.toList()
+                                    clearSelection()
+                                    scope.launch {
+                                        fIds.forEach { repo.trashFolder(it, true) }
+                                        fiIds.forEach { repo.trashFile(it, true) }
+                                        reload()
+                                    }
+                                },
+                                modifier = Modifier.size(36.dp)
+                            ) { Icon(Icons.Default.Delete, contentDescription = "Delete selected", tint = Color(0xFFDC2626), modifier = Modifier.size(19.dp)) }
+                        } else {
+                            IconButton(
+                                onClick = {
+                                    val fIds = selectedFolderIds.toList()
+                                    val fiIds = selectedFileIds.toList()
+                                    clearSelection()
+                                    scope.launch {
+                                        fIds.forEach { repo.trashFolder(it, false) }
+                                        fiIds.forEach { repo.trashFile(it, false) }
+                                        reload()
+                                    }
+                                },
+                                modifier = Modifier.size(36.dp)
+                            ) { Icon(Icons.Default.RestoreFromTrash, contentDescription = "Restore selected", modifier = Modifier.size(19.dp)) }
+                            IconButton(
+                                onClick = {
+                                    val fIds = selectedFolderIds.toList()
+                                    val fiIds = selectedFileIds.toList()
+                                    clearSelection()
+                                    scope.launch {
+                                        fIds.forEach { repo.deleteForeverFolder(it) }
+                                        fiIds.forEach { repo.deleteForeverFile(it) }
+                                        reload()
+                                    }
+                                },
+                                modifier = Modifier.size(36.dp)
+                            ) { Icon(Icons.Default.DeleteForever, contentDescription = "Delete forever", tint = Color(0xFFDC2626), modifier = Modifier.size(19.dp)) }
+                        }
+                    }
                 }
             }
         }
@@ -1389,12 +1575,18 @@ fun DriveScreen(
             ) {
                 items(filteredFolders, key = { "f_${it.id}" }) { folder ->
                     var menuOpen by remember { mutableStateOf(false) }
+                    val isSelected = folder.id in selectedFolderIds
                     Card(
-                        modifier = Modifier.fillMaxWidth().clickable {
-                            if (section == DriveSection.DRIVE) {
-                                folderStack = folderStack + (folder.id to folder.name)
-                            }
-                        },
+                        border = if (isSelected) BorderStroke(2.dp, Color(0xFF2563EB)) else null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .combinedClickable(
+                                onClick = {
+                                    if (isSelecting) toggleFolderSelect(folder.id)
+                                    else if (section == DriveSection.DRIVE) folderStack = folderStack + (folder.id to folder.name)
+                                },
+                                onLongClick = { toggleFolderSelect(folder.id) }
+                            ),
                         shape = RoundedCornerShape(14.dp)
                     ) {
                         Row(
@@ -1403,7 +1595,11 @@ fun DriveScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                Icon(Icons.Default.Folder, contentDescription = null, tint = Color(0xFFF59E0B))
+                                Icon(
+                                    if (isSelected) Icons.Default.CheckCircle else Icons.Default.Folder,
+                                    contentDescription = null,
+                                    tint = if (isSelected) Color(0xFF2563EB) else Color(0xFFF59E0B)
+                                )
                                 Spacer(Modifier.width(8.dp))
                                 Text(folder.name, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
@@ -1448,8 +1644,18 @@ fun DriveScreen(
 
                 items(filteredFiles, key = { "file_${it.id}" }) { file ->
                     var menuOpen by remember { mutableStateOf(false) }
+                    val isSelected = file.id in selectedFileIds
                     Card(
-                        modifier = Modifier.fillMaxWidth().clickable { downloadFile(file) },
+                        border = if (isSelected) BorderStroke(2.dp, Color(0xFF2563EB)) else null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .combinedClickable(
+                                onClick = {
+                                    if (isSelecting) toggleFileSelect(file.id)
+                                    else downloadFile(file)
+                                },
+                                onLongClick = { toggleFileSelect(file.id) }
+                            ),
                         shape = RoundedCornerShape(14.dp)
                     ) {
                         Column {
@@ -1519,12 +1725,18 @@ fun DriveScreen(
             ) {
                 items(filteredFolders, key = { "lf_${it.id}" }) { folder ->
                     var menuOpen by remember { mutableStateOf(false) }
+                    val isSelected = folder.id in selectedFolderIds
                     Card(
-                        modifier = Modifier.fillMaxWidth().clickable {
-                            if (section == DriveSection.DRIVE) {
-                                folderStack = folderStack + (folder.id to folder.name)
-                            }
-                        },
+                        border = if (isSelected) BorderStroke(2.dp, Color(0xFF2563EB)) else null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .combinedClickable(
+                                onClick = {
+                                    if (isSelecting) toggleFolderSelect(folder.id)
+                                    else if (section == DriveSection.DRIVE) folderStack = folderStack + (folder.id to folder.name)
+                                },
+                                onLongClick = { toggleFolderSelect(folder.id) }
+                            ),
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Row(
@@ -1533,7 +1745,11 @@ fun DriveScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                Icon(Icons.Default.Folder, contentDescription = null, tint = Color(0xFFF59E0B))
+                                Icon(
+                                    if (isSelected) Icons.Default.CheckCircle else Icons.Default.Folder,
+                                    contentDescription = null,
+                                    tint = if (isSelected) Color(0xFF2563EB) else Color(0xFFF59E0B)
+                                )
                                 Spacer(Modifier.width(12.dp))
                                 Text(folder.name, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
@@ -1578,8 +1794,18 @@ fun DriveScreen(
 
                 items(filteredFiles, key = { "lfile_${it.id}" }) { file ->
                     var menuOpen by remember { mutableStateOf(false) }
+                    val isSelected = file.id in selectedFileIds
                     Card(
-                        modifier = Modifier.fillMaxWidth().clickable { downloadFile(file) },
+                        border = if (isSelected) BorderStroke(2.dp, Color(0xFF2563EB)) else null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .combinedClickable(
+                                onClick = {
+                                    if (isSelecting) toggleFileSelect(file.id)
+                                    else downloadFile(file)
+                                },
+                                onLongClick = { toggleFileSelect(file.id) }
+                            ),
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Row(
@@ -1946,6 +2172,24 @@ fun AutoSyncScreen(
             }
         }
     }
+}
+
+private fun buildFolderTreeNodes(
+    allFolders: List<DriveFolder>,
+    excludedIds: Set<String>
+): List<Pair<DriveFolder, Int>> {
+    val byParent = allFolders.groupBy { it.parentId }
+    val out = mutableListOf<Pair<DriveFolder, Int>>()
+    fun walk(parentId: String?, depth: Int) {
+        val children = byParent[parentId].orEmpty().sortedBy { it.name.lowercase() }
+        for (child in children) {
+            if (child.id in excludedIds) continue
+            out.add(child to depth)
+            walk(child.id, depth + 1)
+        }
+    }
+    walk(null, 0)
+    return out
 }
 
 private fun queryFileName(context: android.content.Context, uri: Uri): String? {
