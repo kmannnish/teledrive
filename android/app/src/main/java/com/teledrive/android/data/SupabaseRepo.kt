@@ -1,0 +1,333 @@
+package com.teledrive.android.data
+
+import android.content.Context
+import com.teledrive.android.BuildConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+data class UserProfile(
+    val id: String,
+    val email: String,
+    val isActive: Boolean,
+    val telegramChannelId: String?,
+    val storageQuotaBytes: Long?,
+    val expiresAt: String?
+)
+
+data class DriveFolder(
+    val id: String,
+    val parentId: String?,
+    val name: String,
+    val createdAt: String
+)
+
+data class DriveFile(
+    val id: String,
+    val folderId: String?,
+    val name: String,
+    val sizeBytes: Long,
+    val mimeType: String,
+    val telegramMsgId: Long,
+    val createdAt: String
+)
+
+class SupabaseRepo(context: Context) {
+    private val prefs = context.getSharedPreferences("teledrive_auth", Context.MODE_PRIVATE)
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    private val jsonType = "application/json; charset=utf-8".toMediaType()
+    private val baseUrl = BuildConfig.SUPABASE_URL.trimEnd('/')
+    private val anonKey = BuildConfig.SUPABASE_ANON_KEY
+
+    var accessToken: String?
+        get() = prefs.getString("access_token", null)
+        private set(value) { prefs.edit().putString("access_token", value).apply() }
+
+    var refreshToken: String?
+        get() = prefs.getString("refresh_token", null)
+        private set(value) { prefs.edit().putString("refresh_token", value).apply() }
+
+    var userId: String?
+        get() = prefs.getString("user_id", null)
+        private set(value) { prefs.edit().putString("user_id", value).apply() }
+
+    var userEmail: String?
+        get() = prefs.getString("user_email", null)
+        private set(value) { prefs.edit().putString("user_email", value).apply() }
+
+    var channelId: String?
+        get() = prefs.getString("channel_id", null)
+        set(value) { prefs.edit().putString("channel_id", value).apply() }
+
+    fun isSignedIn(): Boolean = !accessToken.isNullOrBlank() && !userId.isNullOrBlank()
+
+    fun signOut() {
+        prefs.edit().clear().apply()
+    }
+
+    private fun authHeaders(builder: Request.Builder): Request.Builder {
+        builder.addHeader("apikey", anonKey)
+        accessToken?.let { builder.addHeader("Authorization", "Bearer $it") }
+        return builder
+    }
+
+    suspend fun signIn(email: String, password: String): Result<UserProfile> = withContext(Dispatchers.IO) {
+        try {
+            if (baseUrl.isBlank() || anonKey.isBlank()) {
+                return@withContext Result.failure(IllegalStateException("Supabase config missing in BuildConfig."))
+            }
+            val body = JSONObject().apply {
+                put("email", email.trim())
+                put("password", password)
+            }.toString().toRequestBody(jsonType)
+
+            val req = Request.Builder()
+                .url("$baseUrl/auth/v1/token?grant_type=password")
+                .addHeader("apikey", anonKey)
+                .post(body)
+                .build()
+
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val msg = runCatching { JSONObject(raw).optString("error_description") }.getOrNull()
+                    return@withContext Result.failure(Exception(msg?.ifBlank { null } ?: "Sign in failed (${resp.code})"))
+                }
+                val json = JSONObject(raw)
+                accessToken = json.getString("access_token")
+                refreshToken = json.optString("refresh_token")
+                val userObj = json.getJSONObject("user")
+                userId = userObj.getString("id")
+                userEmail = userObj.optString("email", email.trim())
+            }
+
+            val profile = fetchProfile().getOrThrow()
+            if (!profile.isActive) {
+                signOut()
+                return@withContext Result.failure(Exception("Account is suspended or inactive."))
+            }
+            channelId = profile.telegramChannelId
+            Result.success(profile)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun refreshSessionIfNeeded(): Boolean = withContext(Dispatchers.IO) {
+        val rt = refreshToken ?: return@withContext false
+        try {
+            val body = JSONObject().put("refresh_token", rt).toString().toRequestBody(jsonType)
+            val req = Request.Builder()
+                .url("$baseUrl/auth/v1/token?grant_type=refresh_token")
+                .addHeader("apikey", anonKey)
+                .post(body)
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext false
+                val json = JSONObject(resp.body?.string().orEmpty())
+                accessToken = json.getString("access_token")
+                refreshToken = json.optString("refresh_token", rt)
+                true
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    suspend fun fetchProfile(): Result<UserProfile> = withContext(Dispatchers.IO) {
+        try {
+            val uid = userId ?: return@withContext Result.failure(Exception("Not signed in"))
+            val req = authHeaders(
+                Request.Builder().url("$baseUrl/rest/v1/profiles?id=eq.$uid&select=*")
+            ).get().build()
+
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(Exception("Profile fetch failed (${resp.code})"))
+                }
+                val arr = JSONArray(raw)
+                if (arr.length() == 0) return@withContext Result.failure(Exception("Profile not found"))
+                val obj = arr.getJSONObject(0)
+                val ch = if (obj.isNull("telegram_channel_id")) null else obj.optString("telegram_channel_id")
+                channelId = ch
+                Result.success(
+                    UserProfile(
+                        id = obj.getString("id"),
+                        email = obj.optString("email", userEmail.orEmpty()),
+                        isActive = obj.optBoolean("is_active", true),
+                        telegramChannelId = ch,
+                        storageQuotaBytes = if (obj.isNull("storage_quota_bytes")) null else obj.optLong("storage_quota_bytes"),
+                        expiresAt = if (obj.isNull("expires_at")) null else obj.optString("expires_at")
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateTelegramChannel(newChannelId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val uid = userId ?: return@withContext Result.failure(Exception("Not signed in"))
+            val body = JSONObject().put("telegram_channel_id", newChannelId).toString().toRequestBody(jsonType)
+            val req = authHeaders(
+                Request.Builder()
+                    .url("$baseUrl/rest/v1/profiles?id=eq.$uid")
+                    .addHeader("Prefer", "return=minimal")
+            ).patch(body).build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext Result.failure(Exception("Failed to save channel (${resp.code})"))
+                channelId = newChannelId
+                Result.success(Unit)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun listFolders(parentId: String?): Result<List<DriveFolder>> = withContext(Dispatchers.IO) {
+        try {
+            val uid = userId ?: return@withContext Result.failure(Exception("Not signed in"))
+            val parentFilter = if (parentId == null) "parent_id=is.null" else "parent_id=eq.$parentId"
+            val req = authHeaders(
+                Request.Builder().url("$baseUrl/rest/v1/folders?user_id=eq.$uid&$parentFilter&is_trashed=eq.false&order=name.asc")
+            ).get().build()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) return@withContext Result.failure(Exception("Folders error (${resp.code})"))
+                val arr = JSONArray(raw)
+                val out = buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        add(
+                            DriveFolder(
+                                id = o.getString("id"),
+                                parentId = if (o.isNull("parent_id")) null else o.optString("parent_id"),
+                                name = o.getString("name"),
+                                createdAt = o.optString("created_at")
+                            )
+                        )
+                    }
+                }
+                Result.success(out)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createFolder(name: String, parentId: String?): Result<DriveFolder> = withContext(Dispatchers.IO) {
+        try {
+            val uid = userId ?: return@withContext Result.failure(Exception("Not signed in"))
+            val body = JSONObject().apply {
+                put("user_id", uid)
+                put("name", name.trim())
+                if (parentId != null) put("parent_id", parentId) else put("parent_id", JSONObject.NULL)
+                put("is_trashed", false)
+            }.toString().toRequestBody(jsonType)
+
+            val req = authHeaders(
+                Request.Builder()
+                    .url("$baseUrl/rest/v1/folders")
+                    .addHeader("Prefer", "return=representation")
+            ).post(body).build()
+
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) return@withContext Result.failure(Exception("Create folder error (${resp.code})"))
+                val o = JSONArray(raw).getJSONObject(0)
+                Result.success(
+                    DriveFolder(
+                        id = o.getString("id"),
+                        parentId = if (o.isNull("parent_id")) null else o.optString("parent_id"),
+                        name = o.getString("name"),
+                        createdAt = o.optString("created_at")
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun listFiles(folderId: String?): Result<List<DriveFile>> = withContext(Dispatchers.IO) {
+        try {
+            val uid = userId ?: return@withContext Result.failure(Exception("Not signed in"))
+            val folderFilter = if (folderId == null) "folder_id=is.null" else "folder_id=eq.$folderId"
+            val req = authHeaders(
+                Request.Builder().url("$baseUrl/rest/v1/files?user_id=eq.$uid&$folderFilter&is_trashed=eq.false&order=created_at.desc")
+            ).get().build()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) return@withContext Result.failure(Exception("Files error (${resp.code})"))
+                val arr = JSONArray(raw)
+                val out = buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        add(
+                            DriveFile(
+                                id = o.getString("id"),
+                                folderId = if (o.isNull("folder_id")) null else o.optString("folder_id"),
+                                name = o.getString("name"),
+                                sizeBytes = o.optLong("size_bytes", 0L),
+                                mimeType = o.optString("mime_type", "application/octet-stream"),
+                                telegramMsgId = o.optLong("telegram_msg_id", 0L),
+                                createdAt = o.optString("created_at")
+                            )
+                        )
+                    }
+                }
+                Result.success(out)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun insertFileRecord(
+        name: String,
+        sizeBytes: Long,
+        mimeType: String,
+        folderId: String?,
+        telegramMsgId: Long,
+        telegramFileId: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val uid = userId ?: return@withContext Result.failure(Exception("Not signed in"))
+            val body = JSONObject().apply {
+                put("user_id", uid)
+                if (folderId != null) put("folder_id", folderId) else put("folder_id", JSONObject.NULL)
+                put("name", name)
+                put("size_bytes", sizeBytes)
+                put("mime_type", mimeType)
+                put("telegram_msg_id", telegramMsgId)
+                put("telegram_file_id", telegramFileId)
+                put("is_trashed", false)
+            }.toString().toRequestBody(jsonType)
+
+            val req = authHeaders(
+                Request.Builder()
+                    .url("$baseUrl/rest/v1/files")
+                    .addHeader("Prefer", "return=minimal")
+            ).post(body).build()
+
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext Result.failure(Exception("Index save error (${resp.code})"))
+                Result.success(Unit)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+}

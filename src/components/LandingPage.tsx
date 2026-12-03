@@ -88,6 +88,9 @@ interface FeedbackItem {
 }
 
 const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME || "TeleDrive";
+const ANDROID_APK_URL =
+  process.env.NEXT_PUBLIC_ANDROID_APK_URL ||
+  "https://github.com/kmannnish/teledrive/releases/latest/download/TeleDrive.apk";
 
 const SLIDES = [
   {
@@ -464,6 +467,16 @@ export default function LandingPage() {
             >
               Sign In
             </Link>
+            <a
+              href={ANDROID_APK_URL}
+              download="TeleDrive.apk"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full sm:w-auto px-6 py-3.5 rounded-2xl bg-emerald-600/90 hover:bg-emerald-600 backdrop-blur-md text-white font-semibold text-sm inline-flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/20 transition hover:-translate-y-0.5"
+            >
+              <Smartphone className="w-4 h-4" />
+              Download Android App
+            </a>
           </div>
 
           {/* Minimal Hero Slide Switcher */}
