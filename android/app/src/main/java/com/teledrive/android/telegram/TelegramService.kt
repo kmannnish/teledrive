@@ -151,7 +151,7 @@ class TelegramService private constructor(private val appContext: Context) {
             disableContentTypeDetection = false
         }
         val res = sendAwait(
-            TdApi.SendMessage(chatId, 0L, null, null, null, inputDoc)
+            TdApi.SendMessage(chatId, null, null, null, null, inputDoc)
         )
         res.map { msg ->
             val remoteId = (msg.content as? TdApi.MessageDocument)?.document?.document?.remote?.id ?: msg.id.toString()
