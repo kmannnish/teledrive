@@ -25,6 +25,13 @@ sealed class TgAuthState {
 
 data class TgChannel(val id: Long, val title: String)
 
+data class TgChannelMediaItem(
+    val serverMsgId: Long,
+    val fileName: String,
+    val sizeBytes: Long,
+    val mimeType: String
+)
+
 class TelegramService private constructor(private val appContext: Context) {
     private val _authState = MutableStateFlow<TgAuthState>(TgAuthState.Initializing)
     val authState: StateFlow<TgAuthState> = _authState
@@ -273,6 +280,55 @@ class TelegramService private constructor(private val appContext: Context) {
                 ?: return@withContext null
             val path = downloaded.local.path
             if (path.isNullOrBlank()) null else File(path)
+        }
+
+    suspend fun fetchRecentChannelMedia(rawChannelId: Long, limit: Int = 100): Result<List<TgChannelMediaItem>> =
+        withContext(Dispatchers.IO) {
+            val chatId = resolveChatId(rawChannelId).getOrElse { return@withContext Result.failure(it) }
+            val items = mutableListOf<TgChannelMediaItem>()
+            var fromMessageId = 0L
+            while (items.size < limit) {
+                val res = sendAwait(TdApi.GetChatHistory(chatId, fromMessageId, 0, 50, false))
+                if (res.isFailure) {
+                    if (items.isEmpty()) return@withContext Result.failure(res.exceptionOrNull()!!)
+                    break
+                }
+                val messages = res.getOrThrow().messages
+                if (messages.isEmpty()) break
+                for (msg in messages) {
+                    val serverId = if (msg.id >= 1_048_576L) msg.id shr 20 else msg.id
+                    val extracted: Triple<String, Long, String>? = when (val c = msg.content) {
+                        is TdApi.MessageDocument -> Triple(
+                            c.document.fileName.ifBlank { "document_$serverId" },
+                            c.document.document.size,
+                            c.document.mimeType.ifBlank { "application/octet-stream" }
+                        )
+                        is TdApi.MessagePhoto -> {
+                            val largest = c.photo.sizes.lastOrNull()?.photo
+                            Triple("photo_$serverId.jpg", largest?.size ?: 0L, "image/jpeg")
+                        }
+                        is TdApi.MessageVideo -> Triple(
+                            c.video.fileName.ifBlank { "video_$serverId.mp4" },
+                            c.video.video.size,
+                            c.video.mimeType.ifBlank { "video/mp4" }
+                        )
+                        is TdApi.MessageAudio -> Triple(
+                            c.audio.fileName.ifBlank { "audio_$serverId.mp3" },
+                            c.audio.audio.size,
+                            c.audio.mimeType.ifBlank { "audio/mpeg" }
+                        )
+                        else -> null
+                    }
+                    if (extracted != null) {
+                        items.add(TgChannelMediaItem(serverId, extracted.first, extracted.second, extracted.third))
+                    }
+                }
+                val lastId = messages.last().id
+                if (lastId == fromMessageId) break
+                fromMessageId = lastId
+                if (messages.size < 50) break
+            }
+            Result.success(items)
         }
 
     companion object {

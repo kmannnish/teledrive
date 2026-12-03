@@ -423,11 +423,37 @@ class SupabaseRepo(context: Context) {
         return queryFiles("$folderFilter&is_trashed=eq.false&order=created_at.desc")
     }
 
+    suspend fun listRecentFiles(limit: Int = 50): Result<List<DriveFile>> =
+        queryFiles("is_trashed=eq.false&order=created_at.desc&limit=$limit")
+
     suspend fun listStarredFiles(): Result<List<DriveFile>> =
         queryFiles("is_trashed=eq.false&is_starred=eq.true&order=created_at.desc")
 
     suspend fun listTrashedFiles(): Result<List<DriveFile>> =
         queryFiles("is_trashed=eq.true&order=created_at.desc")
+
+    suspend fun getAllKnownMessageIds(): Set<Long> = withContext(Dispatchers.IO) {
+        val uid = userId ?: return@withContext emptySet()
+        try {
+            val req = authHeaders(
+                Request.Builder().url("$baseUrl/rest/v1/files?user_id=eq.$uid&select=telegram_message_ids")
+            ).get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext emptySet()
+                val arr = JSONArray(resp.body?.string().orEmpty())
+                val ids = mutableSetOf<Long>()
+                for (i in 0 until arr.length()) {
+                    val msgArr = arr.getJSONObject(i).optJSONArray("telegram_message_ids") ?: continue
+                    for (j in 0 until msgArr.length()) {
+                        ids.add(msgArr.optLong(j, 0L))
+                    }
+                }
+                ids
+            }
+        } catch (_: Exception) {
+            emptySet()
+        }
+    }
 
     private suspend fun queryFiles(filter: String): Result<List<DriveFile>> = withContext(Dispatchers.IO) {
         try {

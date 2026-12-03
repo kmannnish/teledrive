@@ -14,9 +14,15 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -68,7 +74,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
-enum class DriveSection { DRIVE, STARRED, TRASH, AUTOSYNC }
+enum class DriveSection { RECENT, STARRED, DRIVE, TRASH, AUTOSYNC }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -121,6 +127,8 @@ fun TeleDriveApp() {
     var showNewFabSheet by remember { mutableStateOf(false) }
     var triggerUploadFromFab by remember { mutableIntStateOf(0) }
     var triggerNewFolderFromFab by remember { mutableIntStateOf(0) }
+    var syncingFromTelegram by remember { mutableStateOf(false) }
+    var channelSyncTick by remember { mutableIntStateOf(0) }
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
 
@@ -295,93 +303,6 @@ fun TeleDriveApp() {
         )
     }
 
-    if (showProfileDialog) {
-        val email = repo.userEmail ?: "TeleDrive User"
-        AlertDialog(
-            onDismissRequest = { showProfileDialog = false },
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(
-                        modifier = Modifier.size(38.dp).clip(CircleShape).background(Color(0xFF2563EB)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(email.firstOrNull()?.uppercase() ?: "T", color = Color.White, fontWeight = FontWeight.Bold)
-                    }
-                    Column {
-                        Text(appTitle, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                        Text(email, style = MaterialTheme.typography.bodySmall, color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Card(shape = RoundedCornerShape(12.dp)) {
-                        Column(modifier = Modifier.padding(12.dp).fillMaxWidth()) {
-                            Text("Storage Used", style = MaterialTheme.typography.labelMedium, color = Color.Gray)
-                            val quota = repo.storageQuotaBytes
-                            Text(
-                                if (quota != null) "${formatBytes(totalUsedBytes)} / ${formatBytes(quota)}"
-                                else "${formatBytes(totalUsedBytes)} • Unlimited",
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Telegram Vault", style = MaterialTheme.typography.labelMedium, color = Color.Gray)
-                            Text(currentChannelTitle, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Row {
-                            TextButton(onClick = {
-                                showProfileDialog = false
-                                channelNameInput = currentChannelTitle
-                                showRenameChannelDialog = true
-                            }) { Text("Rename") }
-                            TextButton(onClick = {
-                                showProfileDialog = false
-                                scope.launch {
-                                    repo.updateTelegramChannel(null)
-                                    channelId = null
-                                }
-                            }) { Text("Switch") }
-                        }
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Column {
-                            Text("App Name", style = MaterialTheme.typography.labelMedium, color = Color.Gray)
-                            Text(appTitle, fontWeight = FontWeight.Medium)
-                        }
-                        TextButton(onClick = {
-                            showProfileDialog = false
-                            appNameInput = appTitle
-                            showRenameAppDialog = true
-                        }) { Text("Rename") }
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Version v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                        TextButton(onClick = {
-                            showProfileDialog = false
-                            checkUpdates(showUpToDateToast = true)
-                        }) { Text("Check Updates") }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showProfileDialog = false
-                        repo.signOut()
-                        signedIn = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) { Text("Sign Out") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showProfileDialog = false }) { Text("Close") }
-            }
-        )
-    }
-
     if (showNewFabSheet) {
         ModalBottomSheet(onDismissRequest = { showNewFabSheet = false }) {
             Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp).padding(bottom = 24.dp)) {
@@ -417,6 +338,15 @@ fun TeleDriveApp() {
                         Text(appTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     }
                     Spacer(Modifier.height(18.dp))
+                    NavigationDrawerItem(
+                        label = { Text("Recent") },
+                        selected = activeSection == DriveSection.RECENT,
+                        onClick = {
+                            activeSection = DriveSection.RECENT
+                            scope.launch { drawerState.close() }
+                        },
+                        icon = { Icon(Icons.Default.Schedule, null) }
+                    )
                     NavigationDrawerItem(
                         label = { Text("My Drive") },
                         selected = activeSection == DriveSection.DRIVE,
@@ -560,10 +490,10 @@ fun TeleDriveApp() {
             bottomBar = {
                 NavigationBar {
                     NavigationBarItem(
-                        selected = activeSection == DriveSection.DRIVE || activeSection == DriveSection.TRASH,
-                        onClick = { activeSection = DriveSection.DRIVE },
-                        icon = { Icon(Icons.Default.Folder, contentDescription = "My Drive") },
-                        label = { Text("My Drive") }
+                        selected = activeSection == DriveSection.RECENT,
+                        onClick = { activeSection = DriveSection.RECENT },
+                        icon = { Icon(Icons.Default.Schedule, contentDescription = "Recent") },
+                        label = { Text("Recent") }
                     )
                     NavigationBarItem(
                         selected = activeSection == DriveSection.STARRED,
@@ -572,10 +502,16 @@ fun TeleDriveApp() {
                         label = { Text("Starred") }
                     )
                     NavigationBarItem(
+                        selected = activeSection == DriveSection.DRIVE || activeSection == DriveSection.TRASH,
+                        onClick = { activeSection = DriveSection.DRIVE },
+                        icon = { Icon(Icons.Default.Folder, contentDescription = "My Drive") },
+                        label = { Text("My Drive") }
+                    )
+                    NavigationBarItem(
                         selected = activeSection == DriveSection.AUTOSYNC,
                         onClick = { activeSection = DriveSection.AUTOSYNC },
-                        icon = { Icon(Icons.Default.Sync, contentDescription = "Auto-Sync") },
-                        label = { Text("Auto-Sync") }
+                        icon = { Icon(Icons.Default.Sync, contentDescription = "Auto Sync") },
+                        label = { Text("Auto Sync") }
                     )
                 }
             }
@@ -610,8 +546,194 @@ fun TeleDriveApp() {
                         syncProgress = syncProgress,
                         triggerUpload = triggerUploadFromFab,
                         triggerNewFolder = triggerNewFolderFromFab,
+                        channelSyncTick = channelSyncTick,
                         onStorageChanged = { refreshStorage() }
                     )
+                }
+            }
+        }
+    }
+
+    // Google Drive–style Right Slide-Over Profile Panel (Close button sits in the exact top-right Profile position)
+    AnimatedVisibility(
+        visible = showProfileDialog,
+        enter = fadeIn(),
+        exit = fadeOut()
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.42f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { showProfileDialog = false }
+        )
+    }
+    AnimatedVisibility(
+        visible = showProfileDialog,
+        enter = slideInHorizontally(initialOffsetX = { it }),
+        exit = slideOutHorizontally(targetOffsetX = { it })
+    ) {
+        val email = repo.userEmail ?: "TeleDrive User"
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .widthIn(max = 330.dp)
+                    .fillMaxWidth(0.86f),
+                shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp),
+                shadowElevation = 16.dp
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 18.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    // Header with Close button in exact top-right Profile Avatar position
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
+                            Box(
+                                modifier = Modifier.size(38.dp).clip(CircleShape).background(Color(0xFF2563EB)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(email.firstOrNull()?.uppercase() ?: "T", color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+                            Column {
+                                Text(appTitle, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                                Text(email, style = MaterialTheme.typography.bodySmall, color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        IconButton(onClick = { showProfileDialog = false }) {
+                            Icon(Icons.Default.Close, contentDescription = "Close Profile")
+                        }
+                    }
+
+                    Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text("Storage Used", style = MaterialTheme.typography.labelMedium, color = Color.Gray)
+                            Spacer(Modifier.height(4.dp))
+                            val quota = repo.storageQuotaBytes
+                            Text(
+                                if (quota != null) "${formatBytes(totalUsedBytes)} / ${formatBytes(quota)}"
+                                else "${formatBytes(totalUsedBytes)} • Unlimited",
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    // Sync direct Telegram uploads into TeleDrive
+                    Button(
+                        onClick = {
+                            if (syncingFromTelegram) return@Button
+                            syncingFromTelegram = true
+                            scope.launch {
+                                val mediaRes = tg.fetchRecentChannelMedia(numericChannelId, 100)
+                                mediaRes.onSuccess { items ->
+                                    val known = repo.getAllKnownMessageIds()
+                                    val missing = items.filter { !known.contains(it.serverMsgId) }
+                                    var added = 0
+                                    for (item in missing) {
+                                        val ins = repo.insertFileRecord(
+                                            name = item.fileName,
+                                            sizeBytes = item.sizeBytes,
+                                            mimeType = item.mimeType,
+                                            folderId = null,
+                                            channelIdStr = channelId.orEmpty(),
+                                            telegramMsgIds = listOf(item.serverMsgId)
+                                        )
+                                        if (ins.isSuccess) added++
+                                    }
+                                    channelSyncTick++
+                                    Toast.makeText(
+                                        context,
+                                        if (added > 0) "Synced $added file(s) from Telegram!" else "Already up to date with Telegram",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }.onFailure {
+                                    Toast.makeText(context, "Sync failed: ${it.message}", Toast.LENGTH_LONG).show()
+                                }
+                                syncingFromTelegram = false
+                            }
+                        },
+                        enabled = !syncingFromTelegram,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Default.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (syncingFromTelegram) "Syncing from Telegram..." else "Sync from Telegram")
+                    }
+
+                    Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Telegram Vault", style = MaterialTheme.typography.labelMedium, color = Color.Gray)
+                                    Text(currentChannelTitle, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Row {
+                                    TextButton(onClick = {
+                                        showProfileDialog = false
+                                        channelNameInput = currentChannelTitle
+                                        showRenameChannelDialog = true
+                                    }) { Text("Rename") }
+                                    TextButton(onClick = {
+                                        showProfileDialog = false
+                                        scope.launch {
+                                            repo.updateTelegramChannel(null)
+                                            channelId = null
+                                        }
+                                    }) { Text("Switch") }
+                                }
+                            }
+                            HorizontalDivider()
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("App Name", style = MaterialTheme.typography.labelMedium, color = Color.Gray)
+                                    Text(appTitle, fontWeight = FontWeight.Medium)
+                                }
+                                TextButton(onClick = {
+                                    showProfileDialog = false
+                                    appNameInput = appTitle
+                                    showRenameAppDialog = true
+                                }) { Text("Rename") }
+                            }
+                            HorizontalDivider()
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("Version v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                                TextButton(onClick = {
+                                    showProfileDialog = false
+                                    checkUpdates(showUpToDateToast = true)
+                                }) { Text("Check Updates") }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.weight(1f))
+
+                    Button(
+                        onClick = {
+                            showProfileDialog = false
+                            repo.signOut()
+                            signedIn = false
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Default.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Sign Out")
+                    }
                 }
             }
         }
@@ -931,6 +1053,7 @@ fun DriveScreen(
     syncProgress: SyncProgressState,
     triggerUpload: Int,
     triggerNewFolder: Int,
+    channelSyncTick: Int,
     onStorageChanged: () -> Unit
 ) {
     val context = LocalContext.current
@@ -939,10 +1062,11 @@ fun DriveScreen(
     var folderStack by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     val currentFolderId = if (section == DriveSection.DRIVE) folderStack.lastOrNull()?.first else null
     val currentTitle = when (section) {
+        DriveSection.RECENT -> "Recent"
         DriveSection.DRIVE -> folderStack.lastOrNull()?.second ?: "My Drive"
         DriveSection.STARRED -> "Starred"
         DriveSection.TRASH -> "Trash"
-        DriveSection.AUTOSYNC -> "Auto-Sync"
+        DriveSection.AUTOSYNC -> "Auto Sync"
     }
 
     var folders by remember { mutableStateOf<List<DriveFolder>>(emptyList()) }
@@ -963,6 +1087,10 @@ fun DriveScreen(
         scope.launch {
             loading = true
             when (section) {
+                DriveSection.RECENT -> {
+                    folders = emptyList()
+                    repo.listRecentFiles(50).onSuccess { files = it }
+                }
                 DriveSection.DRIVE -> {
                     repo.listFolders(currentFolderId).onSuccess { folders = it }
                     repo.listFiles(currentFolderId).onSuccess { files = it }
@@ -982,7 +1110,7 @@ fun DriveScreen(
         }
     }
 
-    LaunchedEffect(section, currentFolderId, syncProgress.lastCompletedEpochMs) {
+    LaunchedEffect(section, currentFolderId, syncProgress.lastCompletedEpochMs, channelSyncTick) {
         reload()
     }
 

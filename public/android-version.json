@@ -1,11 +1,10 @@
 {
-  "versionCode": 4,
-  "versionName": "1.2.0",
+  "versionCode": 5,
+  "versionName": "1.3.0",
   "apkUrl": "https://github.com/kmannnish/teledrive/releases/latest/download/TeleDrive.apk",
   "whatsNew": [
-    "Fixed Supabase index save (HTTP 400) & double-upload loop during sync",
-    "Google Drive Android UI: Drawer with storage bar, top search pill, profile controls, and + New button",
-    "Added Starred tab & Trash (Restore / Delete Forever)",
-    "Live in-app sync progress banner inside My Drive + Auto/Manual last sync history"
+    "Added 4 bottom tabs in order: Recent, Starred, My Drive, Auto Sync",
+    "Google Drive–style right slide-over Profile panel with top-right Close button",
+    "Added Sync from Telegram button to import files uploaded directly inside Telegram"
   ]
 }
