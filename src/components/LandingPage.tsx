@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { DEFAULT_PLANS, PlanConfig } from "@/lib/plans";
+import InteractiveMeshCanvas from "@/components/InteractiveMeshCanvas";
 
 interface StoreSettings {
   enable_static_upi: boolean;
@@ -323,58 +324,58 @@ export default function LandingPage() {
         </div>
       </header>
 
-      {/* Hero Section */}
-      <section className="relative z-10 max-w-6xl mx-auto px-6 pt-16 pb-16 text-center">
-        <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 text-xs font-semibold mb-6">
-          <Sparkles className="w-3.5 h-3.5" />
-          Unlimited Telegram Cloud Storage • Google Drive Experience
-        </div>
+      {/* Full-Bleed Interactive Vanta-Style Hero Section */}
+      <section className="relative min-h-[82vh] flex items-center justify-center overflow-hidden border-b border-slate-200/70 dark:border-slate-800/70">
+        <InteractiveMeshCanvas darkMode={darkMode} />
 
-        <h1 className="text-4xl sm:text-6xl font-extrabold tracking-tight max-w-4xl mx-auto leading-tight">
-          Turn Your Private Telegram Into an{" "}
-          <span className="bg-gradient-to-r from-blue-600 to-indigo-500 bg-clip-text text-transparent">
-            Unlimited Cloud Drive
-          </span>
-        </h1>
+        <div className="relative z-10 max-w-5xl mx-auto px-6 py-20 text-center">
+          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/70 dark:bg-slate-900/70 backdrop-blur-md border border-slate-200/80 dark:border-slate-700/80 text-blue-600 dark:text-blue-400 text-xs font-semibold mb-6 shadow-sm">
+            <Sparkles className="w-3.5 h-3.5" />
+            {SLIDES[activeSlide].step} • {SLIDES[activeSlide].badge}
+          </div>
 
-        <p className="mt-6 text-base sm:text-lg text-slate-600 dark:text-slate-300 max-w-2xl mx-auto leading-relaxed">
-          Stop paying monthly fees for 15 GB limits. {APP_NAME} gives you a fast, encrypted,
-          Google Drive–style web workspace backed directly by your own private Telegram channel.
-        </p>
+          <h1 className="text-4xl sm:text-6xl font-extrabold tracking-tight max-w-4xl mx-auto leading-[1.1]">
+            Turn Your Private Telegram Into an{" "}
+            <span className="bg-gradient-to-r from-blue-600 via-indigo-500 to-cyan-500 bg-clip-text text-transparent">
+              Unlimited Cloud Drive
+            </span>
+          </h1>
 
-        <div className="mt-9 flex flex-col sm:flex-row items-center justify-center gap-4">
-          <a
-            href="#plans"
-            className="w-full sm:w-auto px-7 py-3.5 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:opacity-95 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 shadow-lg shadow-blue-600/25 transition hover:-translate-y-0.5"
-          >
-            Get Unlimited Access
-            <ArrowRight className="w-4 h-4" />
-          </a>
-          <Link
-            href="/login"
-            className="w-full sm:w-auto px-7 py-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold text-sm inline-flex items-center justify-center transition"
-          >
-            Sign In to My Drive
-          </Link>
-        </div>
+          <p className="mt-5 text-base sm:text-lg text-slate-600 dark:text-slate-300 max-w-2xl mx-auto leading-relaxed">
+            {SLIDES[activeSlide].desc}
+          </p>
 
-        <div className="mt-14 grid grid-cols-2 md:grid-cols-4 gap-4 max-w-4xl mx-auto">
-          {[
-            { label: "Storage Limit", value: "Unlimited" },
-            { label: "Client Encryption", value: "AES-256-GCM" },
-            { label: "Max File Support", value: "2 GB+ Auto-Split" },
-            { label: "Data Ownership", value: "100% Yours" },
-          ].map((stat) => (
-            <div
-              key={stat.label}
-              className="bg-white/80 dark:bg-slate-900/80 backdrop-blur-sm border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm hover:-translate-y-0.5 transition"
+          <div className="mt-8 flex flex-col sm:flex-row items-center justify-center gap-3.5">
+            <a
+              href="#plans"
+              className="w-full sm:w-auto px-7 py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 shadow-lg shadow-blue-600/25 transition hover:-translate-y-0.5"
             >
-              <p className="text-lg sm:text-xl font-bold text-blue-600 dark:text-blue-400">
-                {stat.value}
-              </p>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{stat.label}</p>
-            </div>
-          ))}
+              Get Unlimited Access
+              <ArrowRight className="w-4 h-4" />
+            </a>
+            <Link
+              href="/login"
+              className="w-full sm:w-auto px-7 py-3.5 rounded-2xl bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border border-slate-200 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-800 font-semibold text-sm inline-flex items-center justify-center transition"
+            >
+              Sign In
+            </Link>
+          </div>
+
+          {/* Minimal Hero Slide Switcher */}
+          <div className="mt-10 flex items-center justify-center gap-2">
+            {SLIDES.map((s, idx) => (
+              <button
+                key={s.step}
+                onClick={() => setActiveSlide(idx)}
+                className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                  activeSlide === idx
+                    ? "w-8 bg-blue-600"
+                    : "w-2 bg-slate-300 dark:bg-slate-700 hover:bg-slate-400"
+                }`}
+                aria-label={s.title}
+              />
+            ))}
+          </div>
         </div>
       </section>
 
