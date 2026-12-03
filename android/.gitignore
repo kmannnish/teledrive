@@ -6,3 +6,6 @@ app/build/
 build/
 captures/
 .cxx/
+release.jks
+*.jks
+*.keystore

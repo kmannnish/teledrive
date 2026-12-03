@@ -29,6 +29,17 @@ val supabaseUrl = readConfig("SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL")
 val supabaseAnonKey = readConfig("SUPABASE_ANON_KEY", "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY")
 val telegramApiId = readConfig("TELEGRAM_API_ID", "NEXT_PUBLIC_TELEGRAM_API_ID").ifBlank { "0" }
 val telegramApiHash = readConfig("TELEGRAM_API_HASH", "NEXT_PUBLIC_TELEGRAM_API_HASH")
+val updateCheckUrl = readConfig("UPDATE_CHECK_URL").ifBlank { "https://teledrive-orcin.vercel.app/android-version.json" }
+
+val versionFile = rootProject.file("../public/android-version.json")
+val versionJsonText = if (versionFile.exists()) versionFile.readText() else ""
+val appVersionCode = Regex(""""versionCode"\s*:\s*(\d+)""").find(versionJsonText)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+val appVersionName = Regex(""""versionName"\s*:\s*"([^"]+)"""").find(versionJsonText)?.groupValues?.get(1) ?: "1.0.0"
+
+val releaseKeystoreFile = rootProject.file("release.jks")
+val hasReleaseKeystore = releaseKeystoreFile.exists() &&
+    !System.getenv("ANDROID_KEYSTORE_PASSWORD").isNullOrBlank() &&
+    !System.getenv("ANDROID_KEY_ALIAS").isNullOrBlank()
 
 android {
     namespace = "com.teledrive.android"
@@ -38,16 +49,28 @@ android {
         applicationId = "com.teledrive.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"$supabaseAnonKey\"")
         buildConfigField("int", "TELEGRAM_API_ID", telegramApiId)
         buildConfigField("String", "TELEGRAM_API_HASH", "\"$telegramApiHash\"")
+        buildConfigField("String", "UPDATE_CHECK_URL", "\"$updateCheckUrl\"")
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+    }
+
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            }
         }
     }
 
@@ -58,9 +81,11 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Sign with debug key by default so CI produces an installable APK out of the box;
-            // override with a release keystore in GitHub Secrets when publishing to Play Store.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 

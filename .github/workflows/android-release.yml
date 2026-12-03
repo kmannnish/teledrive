@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - "android/**"
+      - "public/android-version.json"
       - ".github/workflows/android-release.yml"
   workflow_dispatch:
 
@@ -34,6 +35,14 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      - name: Decode release keystore (if configured)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/release.jks
+          fi
+
       - name: Build Release APK
         working-directory: android
         env:
@@ -41,16 +50,27 @@ jobs:
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
           TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle assembleRelease --no-daemon
 
-      - name: Rename APK for Release
-        run: cp android/app/build/outputs/apk/release/app-release.apk TeleDrive.apk
+      - name: Prepare Release Notes & APK
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk TeleDrive.apk
+          node -e '
+            const fs = require("fs");
+            const v = JSON.parse(fs.readFileSync("public/android-version.json", "utf8"));
+            const notes = `## TeleDrive Android v${v.versionName} (Code ${v.versionCode})\n\n### What\x27s New\n` + v.whatsNew.map(x => `- ${x}`).join("\n");
+            fs.writeFileSync("release-notes.md", notes);
+          '
 
       - name: Publish Latest Release APK
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
           name: TeleDrive Android App (Latest)
+          body_path: release-notes.md
           draft: false
           prerelease: false
           files: TeleDrive.apk

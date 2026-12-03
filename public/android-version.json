@@ -1,0 +1,11 @@
+{
+  "versionCode": 1,
+  "versionName": "1.0.0",
+  "apkUrl": "https://github.com/kmannnish/teledrive/releases/latest/download/TeleDrive.apk",
+  "whatsNew": [
+    "Initial TeleDrive Android release",
+    "Background folder auto-sync with Wi-Fi Only / Mobile Data toggle",
+    "Custom sync schedule & daily time picker",
+    "In-app update checker with seamless upgrades"
+  ]
+}

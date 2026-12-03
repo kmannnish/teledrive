@@ -40,6 +40,8 @@ import com.teledrive.android.sync.SyncScheduleMode
 import com.teledrive.android.telegram.TelegramService
 import com.teledrive.android.telegram.TgAuthState
 import com.teledrive.android.telegram.TgChannel
+import com.teledrive.android.update.AppUpdateInfo
+import com.teledrive.android.update.UpdateChecker
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
@@ -69,12 +71,95 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun TeleDriveApp() {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val repo = remember { SupabaseRepo(context) }
     val tg = remember { TelegramService.getInstance(context) }
     val tgAuthState by tg.authState.collectAsState()
 
     var signedIn by remember { mutableStateOf(repo.isSignedIn()) }
     var channelId by remember { mutableStateOf(repo.channelId) }
+    var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var downloadingUpdate by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableIntStateOf(0) }
+
+    fun checkUpdates(showUpToDateToast: Boolean) {
+        scope.launch {
+            val res = UpdateChecker.checkForUpdate()
+            res.onSuccess { info ->
+                if (info != null) {
+                    availableUpdate = info
+                } else if (showUpToDateToast) {
+                    Toast.makeText(context, "You are on the latest version (v${BuildConfig.VERSION_NAME})", Toast.LENGTH_SHORT).show()
+                }
+            }.onFailure {
+                if (showUpToDateToast) {
+                    Toast.makeText(context, "Could not check updates: ${it.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        checkUpdates(showUpToDateToast = false)
+    }
+
+    availableUpdate?.let { update ->
+        AlertDialog(
+            onDismissRequest = { if (!downloadingUpdate) availableUpdate = null },
+            title = { Text("Update Available: v${update.versionName}", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Current: v${BuildConfig.VERSION_NAME} → New: v${update.versionName}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.Gray
+                    )
+                    Text("What's New:", fontWeight = FontWeight.SemiBold)
+                    update.whatsNew.forEach { note ->
+                        Text("• $note", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (downloadingUpdate) {
+                        Spacer(Modifier.height(6.dp))
+                        LinearProgressIndicator(
+                            progress = { downloadProgress / 100f },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text("Downloading update... $downloadProgress%", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        downloadingUpdate = true
+                        downloadProgress = 0
+                        scope.launch {
+                            val res = UpdateChecker.downloadAndInstall(context, update.apkUrl) { pct ->
+                                downloadProgress = pct
+                            }
+                            downloadingUpdate = false
+                            if (res.isFailure) {
+                                Toast.makeText(context, "Update failed: ${res.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
+                            } else {
+                                availableUpdate = null
+                            }
+                        }
+                    },
+                    enabled = !downloadingUpdate
+                ) {
+                    Text(if (downloadingUpdate) "Downloading..." else "Update Now")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { availableUpdate = null },
+                    enabled = !downloadingUpdate
+                ) {
+                    Text("Later")
+                }
+            }
+        )
+    }
 
     if (!signedIn) {
         LoginScreen(repo = repo) {
@@ -105,6 +190,9 @@ fun TeleDriveApp() {
             TopAppBar(
                 title = { Text("TeleDrive", fontWeight = FontWeight.Bold) },
                 actions = {
+                    IconButton(onClick = { checkUpdates(showUpToDateToast = true) }) {
+                        Icon(Icons.Default.SystemUpdate, contentDescription = "Check for updates")
+                    }
                     IconButton(onClick = {
                         repo.signOut()
                         signedIn = false
@@ -135,7 +223,7 @@ fun TeleDriveApp() {
             if (selectedTab == 0) {
                 DriveScreen(repo = repo, tg = tg, channelId = channelId!!.toLong())
             } else {
-                AutoSyncScreen()
+                AutoSyncScreen(onCheckUpdates = { checkUpdates(showUpToDateToast = true) })
             }
         }
     }
@@ -483,7 +571,7 @@ fun DriveScreen(repo: SupabaseRepo, tg: TelegramService, channelId: Long) {
 }
 
 @Composable
-fun AutoSyncScreen() {
+fun AutoSyncScreen(onCheckUpdates: () -> Unit) {
     val context = LocalContext.current
     val syncPrefs = remember { SyncPrefs(context) }
 
@@ -707,6 +795,24 @@ fun AutoSyncScreen() {
                         ) {
                             Text("Refresh")
                         }
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.padding(16.dp).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("App Version", fontWeight = FontWeight.Bold)
+                        Text("v${BuildConfig.VERSION_NAME} (Code ${BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                    }
+                    OutlinedButton(onClick = onCheckUpdates, shape = RoundedCornerShape(10.dp)) {
+                        Text("Check Updates")
                     }
                 }
             }
