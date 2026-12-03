@@ -195,28 +195,23 @@ class SupabaseRepo(context: Context) {
      * Executes an authenticated Supabase REST call and automatically refreshes the JWT
      * once if Supabase returns HTTP 401 (expired 1-hour access token).
      */
-    private suspend inline fun <T> executeWithAuth(
-        crossinline buildReq: () -> Request,
-        crossinline onResponse: (Response) -> T
-    ): T {
+    private suspend fun executeWithAuth(buildReq: () -> Request): Response {
         val firstResp = client.newCall(buildReq()).execute()
         if (firstResp.code == 401) {
             firstResp.close()
             if (refreshSessionIfNeeded()) {
-                return client.newCall(buildReq()).execute().use { retryResp -> onResponse(retryResp) }
+                return client.newCall(buildReq()).execute()
             }
         }
-        return firstResp.use { onResponse(it) }
+        return firstResp
     }
 
     suspend fun fetchProfile(): Result<UserProfile> = withContext(Dispatchers.IO) {
         try {
             val uid = userId ?: return@withContext Result.failure(Exception("Not signed in"))
-            executeWithAuth(
-                buildReq = {
-                    authHeaders(Request.Builder().url("$baseUrl/rest/v1/profiles?id=eq.$uid&select=*")).get().build()
-                }
-            ) { resp ->
+            executeWithAuth {
+                authHeaders(Request.Builder().url("$baseUrl/rest/v1/profiles?id=eq.$uid&select=*")).get().build()
+            }.use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     return@withContext Result.failure(Exception("Profile fetch failed (${resp.code})"))
@@ -247,11 +242,9 @@ class SupabaseRepo(context: Context) {
     suspend fun getTotalUsedBytes(): Long = withContext(Dispatchers.IO) {
         val uid = userId ?: return@withContext 0L
         try {
-            executeWithAuth(
-                buildReq = {
-                    authHeaders(Request.Builder().url("$baseUrl/rest/v1/files?user_id=eq.$uid&select=size_bytes")).get().build()
-                }
-            ) { resp ->
+            executeWithAuth {
+                authHeaders(Request.Builder().url("$baseUrl/rest/v1/files?user_id=eq.$uid&select=size_bytes")).get().build()
+            }.use { resp ->
                 if (!resp.isSuccessful) return@withContext 0L
                 val arr = JSONArray(resp.body?.string().orEmpty())
                 var sum = 0L
@@ -272,15 +265,13 @@ class SupabaseRepo(context: Context) {
                 if (newChannelId != null) put("telegram_channel_id", newChannelId)
                 else put("telegram_channel_id", JSONObject.NULL)
             }.toString().toRequestBody(jsonType)
-            executeWithAuth(
-                buildReq = {
-                    authHeaders(
-                        Request.Builder()
-                            .url("$baseUrl/rest/v1/profiles?id=eq.$uid")
-                            .addHeader("Prefer", "return=minimal")
-                    ).patch(body).build()
-                }
-            ) { resp ->
+            executeWithAuth {
+                authHeaders(
+                    Request.Builder()
+                        .url("$baseUrl/rest/v1/profiles?id=eq.$uid")
+                        .addHeader("Prefer", "return=minimal")
+                ).patch(body).build()
+            }.use { resp ->
                 if (!resp.isSuccessful) return@withContext Result.failure(Exception("Failed to save channel (${resp.code})"))
                 channelId = newChannelId
                 Result.success(Unit)
@@ -309,11 +300,9 @@ class SupabaseRepo(context: Context) {
     private suspend fun queryFolders(filter: String): Result<List<DriveFolder>> = withContext(Dispatchers.IO) {
         try {
             val uid = userId ?: return@withContext Result.failure(Exception("Not signed in"))
-            executeWithAuth(
-                buildReq = {
-                    authHeaders(Request.Builder().url("$baseUrl/rest/v1/folders?user_id=eq.$uid&$filter")).get().build()
-                }
-            ) { resp ->
+            executeWithAuth {
+                authHeaders(Request.Builder().url("$baseUrl/rest/v1/folders?user_id=eq.$uid&$filter")).get().build()
+            }.use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) return@withContext Result.failure(Exception("Folders error (${resp.code})"))
                 Result.success(parseFolders(raw))
@@ -349,13 +338,11 @@ class SupabaseRepo(context: Context) {
             val uid = userId ?: return@withContext Result.failure(Exception("Not signed in"))
             val parentFilter = if (parentId == null) "parent_id=is.null" else "parent_id=eq.$parentId"
             val encodedName = URLEncoder.encode(name.trim(), "UTF-8")
-            executeWithAuth(
-                buildReq = {
-                    authHeaders(
-                        Request.Builder().url("$baseUrl/rest/v1/folders?user_id=eq.$uid&$parentFilter&name=eq.$encodedName&is_trashed=eq.false&limit=1")
-                    ).get().build()
-                }
-            ) { resp ->
+            executeWithAuth {
+                authHeaders(
+                    Request.Builder().url("$baseUrl/rest/v1/folders?user_id=eq.$uid&$parentFilter&name=eq.$encodedName&is_trashed=eq.false&limit=1")
+                ).get().build()
+            }.use { resp ->
                 if (resp.isSuccessful) {
                     val existing = parseFolders(resp.body?.string().orEmpty())
                     if (existing.isNotEmpty()) return@withContext Result.success(existing.first())
@@ -377,15 +364,13 @@ class SupabaseRepo(context: Context) {
                 put("is_trashed", false)
             }.toString().toRequestBody(jsonType)
 
-            executeWithAuth(
-                buildReq = {
-                    authHeaders(
-                        Request.Builder()
-                            .url("$baseUrl/rest/v1/folders")
-                            .addHeader("Prefer", "return=representation")
-                    ).post(body).build()
-                }
-            ) { resp ->
+            executeWithAuth {
+                authHeaders(
+                    Request.Builder()
+                        .url("$baseUrl/rest/v1/folders")
+                        .addHeader("Prefer", "return=representation")
+                ).post(body).build()
+            }.use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) return@withContext Result.failure(Exception("Create folder error (${resp.code})"))
                 Result.success(parseFolders(raw).first())
@@ -440,15 +425,13 @@ class SupabaseRepo(context: Context) {
     private suspend fun patchTable(table: String, id: String, payload: JSONObject): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val reqBody = payload.toString().toRequestBody(jsonType)
-            executeWithAuth(
-                buildReq = {
-                    authHeaders(
-                        Request.Builder()
-                            .url("$baseUrl/rest/v1/$table?id=eq.$id")
-                            .addHeader("Prefer", "return=minimal")
-                    ).patch(reqBody).build()
-                }
-            ) { resp ->
+            executeWithAuth {
+                authHeaders(
+                    Request.Builder()
+                        .url("$baseUrl/rest/v1/$table?id=eq.$id")
+                        .addHeader("Prefer", "return=minimal")
+                ).patch(reqBody).build()
+            }.use { resp ->
                 if (!resp.isSuccessful) return@withContext Result.failure(Exception("Update $table failed (${resp.code})"))
                 Result.success(Unit)
             }
@@ -459,11 +442,9 @@ class SupabaseRepo(context: Context) {
 
     private suspend fun deleteRow(table: String, id: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
-            executeWithAuth(
-                buildReq = {
-                    authHeaders(Request.Builder().url("$baseUrl/rest/v1/$table?id=eq.$id")).delete().build()
-                }
-            ) { resp ->
+            executeWithAuth {
+                authHeaders(Request.Builder().url("$baseUrl/rest/v1/$table?id=eq.$id")).delete().build()
+            }.use { resp ->
                 if (!resp.isSuccessful) return@withContext Result.failure(Exception("Delete $table failed (${resp.code})"))
                 Result.success(Unit)
             }
@@ -493,11 +474,9 @@ class SupabaseRepo(context: Context) {
     suspend fun getAllKnownMessageIds(): Set<Long> = withContext(Dispatchers.IO) {
         val uid = userId ?: return@withContext emptySet()
         try {
-            executeWithAuth(
-                buildReq = {
-                    authHeaders(Request.Builder().url("$baseUrl/rest/v1/files?user_id=eq.$uid&select=telegram_message_ids")).get().build()
-                }
-            ) { resp ->
+            executeWithAuth {
+                authHeaders(Request.Builder().url("$baseUrl/rest/v1/files?user_id=eq.$uid&select=telegram_message_ids")).get().build()
+            }.use { resp ->
                 if (!resp.isSuccessful) return@withContext emptySet()
                 val arr = JSONArray(resp.body?.string().orEmpty())
                 val ids = mutableSetOf<Long>()
@@ -517,11 +496,9 @@ class SupabaseRepo(context: Context) {
     private suspend fun queryFiles(filter: String): Result<List<DriveFile>> = withContext(Dispatchers.IO) {
         try {
             val uid = userId ?: return@withContext Result.failure(Exception("Not signed in"))
-            executeWithAuth(
-                buildReq = {
-                    authHeaders(Request.Builder().url("$baseUrl/rest/v1/files?user_id=eq.$uid&$filter")).get().build()
-                }
-            ) { resp ->
+            executeWithAuth {
+                authHeaders(Request.Builder().url("$baseUrl/rest/v1/files?user_id=eq.$uid&$filter")).get().build()
+            }.use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) return@withContext Result.failure(Exception("Files error (${resp.code})"))
                 val arr = JSONArray(raw)
@@ -583,15 +560,13 @@ class SupabaseRepo(context: Context) {
                 put("is_trashed", false)
             }.toString().toRequestBody(jsonType)
 
-            executeWithAuth(
-                buildReq = {
-                    authHeaders(
-                        Request.Builder()
-                            .url("$baseUrl/rest/v1/files")
-                            .addHeader("Prefer", "return=minimal")
-                    ).post(body).build()
-                }
-            ) { resp ->
+            executeWithAuth {
+                authHeaders(
+                    Request.Builder()
+                        .url("$baseUrl/rest/v1/files")
+                        .addHeader("Prefer", "return=minimal")
+                ).post(body).build()
+            }.use { resp ->
                 if (!resp.isSuccessful) {
                     val errBody = resp.body?.string().orEmpty()
                     return@withContext Result.failure(Exception("Index save error (${resp.code}): $errBody"))
