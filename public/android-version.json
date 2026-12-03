@@ -1,10 +1,10 @@
 {
-  "versionCode": 8,
-  "versionName": "2.1.0",
+  "versionCode": 9,
+  "versionName": "2.1.1",
   "apkUrl": "https://github.com/kmannnish/teledrive/releases/latest/download/TeleDrive.apk",
   "whatsNew": [
-    "Pending sync counter: shows exact synced vs. remaining files & MB per folder",
-    "Added Send Note / Text Label in + menu to post searchable batch labels in Telegram & Drive",
-    "Notes open directly in the In-App Text Viewer"
+    "Fixed 1-hour session expiry bug: automatic thread-safe token refresh on all Drive & Sync calls",
+    "Fixed Switch Telegram Vault button in Profile panel",
+    "Added Drive load error banner with Retry & Auto-Sync Wi-Fi/Charging constraint indicator"
   ]
 }

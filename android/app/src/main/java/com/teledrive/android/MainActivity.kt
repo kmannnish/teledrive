@@ -764,6 +764,7 @@ fun TeleDriveApp() {
                                         showProfileDialog = false
                                         scope.launch {
                                             repo.updateTelegramChannel(null)
+                                            repo.channelId = null
                                             channelId = null
                                         }
                                     }) { Text("Switch") }
@@ -1182,6 +1183,7 @@ fun DriveScreen(
     var folders by remember { mutableStateOf<List<DriveFolder>>(emptyList()) }
     var files by remember { mutableStateOf<List<DriveFile>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    var loadError by remember { mutableStateOf<String?>(null) }
     var uploading by remember { mutableStateOf(false) }
     var uploadCancelled by remember { mutableStateOf(false) }
     var isGridView by remember { mutableStateOf(true) }
@@ -1219,22 +1221,27 @@ fun DriveScreen(
     fun reload() {
         scope.launch {
             loading = true
+            loadError = null
             when (section) {
                 DriveSection.RECENT -> {
                     folders = emptyList()
-                    repo.listRecentFiles(50).onSuccess { files = it }
+                    repo.listRecentFiles(50)
+                        .onSuccess { files = it }
+                        .onFailure { loadError = it.message }
                 }
                 DriveSection.DRIVE -> {
-                    repo.listFolders(currentFolderId).onSuccess { folders = it }
-                    repo.listFiles(currentFolderId).onSuccess { files = it }
+                    val fRes = repo.listFolders(currentFolderId)
+                    val fiRes = repo.listFiles(currentFolderId)
+                    fRes.onSuccess { folders = it }.onFailure { loadError = it.message }
+                    fiRes.onSuccess { files = it }.onFailure { if (loadError == null) loadError = it.message }
                 }
                 DriveSection.STARRED -> {
-                    repo.listStarredFolders().onSuccess { folders = it }
-                    repo.listStarredFiles().onSuccess { files = it }
+                    repo.listStarredFolders().onSuccess { folders = it }.onFailure { loadError = it.message }
+                    repo.listStarredFiles().onSuccess { files = it }.onFailure { if (loadError == null) loadError = it.message }
                 }
                 DriveSection.TRASH -> {
-                    repo.listTrashedFolders().onSuccess { folders = it }
-                    repo.listTrashedFiles().onSuccess { files = it }
+                    repo.listTrashedFolders().onSuccess { folders = it }.onFailure { loadError = it.message }
+                    repo.listTrashedFiles().onSuccess { files = it }.onFailure { if (loadError == null) loadError = it.message }
                 }
                 DriveSection.AUTOSYNC -> Unit
             }
@@ -1850,6 +1857,28 @@ fun DriveScreen(
         }
 
         Spacer(Modifier.height(6.dp))
+
+        if (loadError != null) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFFFEE2E2)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        loadError!!,
+                        color = Color(0xFF991B1B),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { reload() }) { Text("Retry") }
+                }
+            }
+        }
 
         if (loading) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -2495,6 +2524,17 @@ fun AutoSyncScreen(
                             color = if (totalPending > 0) Color(0xFF2563EB) else Color(0xFF059669)
                         )
                         Text(lastStatus, style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                        if (wifiOnly || chargingOnly) {
+                            val hints = buildList {
+                                if (wifiOnly) add("Wi-Fi Only is ON")
+                                if (chargingOnly) add("Only While Charging is ON")
+                            }.joinToString(" • ")
+                            Text(
+                                "Constraint active: $hints",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFD97706)
+                            )
+                        }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(
