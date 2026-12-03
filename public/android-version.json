@@ -1,13 +1,11 @@
 {
-  "versionCode": 3,
-  "versionName": "1.1.0",
+  "versionCode": 4,
+  "versionName": "1.2.0",
   "apkUrl": "https://github.com/kmannnish/teledrive/releases/latest/download/TeleDrive.apk",
   "whatsNew": [
-    "Added Grid View with live photo thumbnails",
-    "Advanced folder & file management: Create, Rename, Move, Delete, Details",
-    "Auto-Sync now creates matching folders in TeleDrive & fixes background uploads",
-    "Live notification bar progress showing done & remaining files",
-    "Forgot / Reset Password & smooth keyboard slide-up on Login",
-    "Rename Telegram Vault Channel & App Header Name in Settings"
+    "Fixed Supabase index save (HTTP 400) & double-upload loop during sync",
+    "Google Drive Android UI: Drawer with storage bar, top search pill, profile controls, and + New button",
+    "Added Starred tab & Trash (Restore / Delete Forever)",
+    "Live in-app sync progress banner inside My Drive + Auto/Manual last sync history"
   ]
 }

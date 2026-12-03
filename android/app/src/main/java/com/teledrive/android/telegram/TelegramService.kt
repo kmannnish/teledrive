@@ -64,8 +64,9 @@ class TelegramService private constructor(private val appContext: Context) {
             is TdApi.UpdateMessageSendSucceeded -> {
                 val deferred = pendingSends.remove(obj.oldMessageId)
                 val msg = obj.message
-                val remoteId = extractRemoteFileId(msg) ?: msg.id.toString()
-                deferred?.complete(Result.success(msg.id to remoteId))
+                val serverMsgId = if (msg.id >= 1_048_576L) msg.id shr 20 else msg.id
+                val remoteId = extractRemoteFileId(msg) ?: serverMsgId.toString()
+                deferred?.complete(Result.success(serverMsgId to remoteId))
             }
             is TdApi.UpdateMessageSendFailed -> {
                 val deferred = pendingSends.remove(obj.oldMessageId)
@@ -227,10 +228,14 @@ class TelegramService private constructor(private val appContext: Context) {
         finalResult
     }
 
+    private fun toTdlibMessageId(storedMsgId: Long): Long =
+        if (storedMsgId in 1L..1_048_575L) storedMsgId shl 20 else storedMsgId
+
     suspend fun downloadMessageFile(rawChannelId: Long, messageId: Long): Result<File> =
         withContext(Dispatchers.IO) {
             val chatId = resolveChatId(rawChannelId).getOrElse { return@withContext Result.failure(it) }
-            val msg = sendAwait(TdApi.GetMessage(chatId, messageId)).getOrElse {
+            val tdMsgId = toTdlibMessageId(messageId)
+            val msg = sendAwait(TdApi.GetMessage(chatId, tdMsgId)).getOrElse {
                 return@withContext Result.failure(it)
             }
             val fileId = when (val c = msg.content) {
@@ -255,7 +260,8 @@ class TelegramService private constructor(private val appContext: Context) {
     suspend fun downloadThumbnailFile(rawChannelId: Long, messageId: Long): File? =
         withContext(Dispatchers.IO) {
             val chatId = resolveChatId(rawChannelId).getOrNull() ?: return@withContext null
-            val msg = sendAwait(TdApi.GetMessage(chatId, messageId)).getOrNull() ?: return@withContext null
+            val tdMsgId = toTdlibMessageId(messageId)
+            val msg = sendAwait(TdApi.GetMessage(chatId, tdMsgId)).getOrNull() ?: return@withContext null
             val thumbFileId = when (val c = msg.content) {
                 is TdApi.MessageDocument -> c.document.thumbnail?.file?.id ?: c.document.document.id
                 is TdApi.MessagePhoto -> c.photo.sizes.firstOrNull()?.photo?.id

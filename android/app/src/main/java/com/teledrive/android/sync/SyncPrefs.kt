@@ -8,6 +8,9 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import androidx.work.workDataOf
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
@@ -25,6 +28,26 @@ data class SyncFolderMapping(
     val displayName: String,
     val remoteFolderId: String?
 )
+
+data class SyncProgressState(
+    val isSyncing: Boolean = false,
+    val isManual: Boolean = false,
+    val currentFile: String = "",
+    val doneCount: Int = 0,
+    val totalCount: Int = 0,
+    val lastCompletedEpochMs: Long = 0L
+) {
+    val remainingCount: Int get() = (totalCount - doneCount).coerceAtLeast(0)
+}
+
+object SyncProgressBus {
+    private val _state = MutableStateFlow(SyncProgressState())
+    val state: StateFlow<SyncProgressState> = _state
+
+    fun update(state: SyncProgressState) {
+        _state.value = state
+    }
+}
 
 class SyncPrefs(context: Context) {
     private val prefs = context.getSharedPreferences("teledrive_sync", Context.MODE_PRIVATE)
@@ -115,15 +138,16 @@ class SyncPrefs(context: Context) {
             .build()
 
         val (repeatMinutes, initialDelayMinutes) = when (scheduleMode) {
-            SyncScheduleMode.INTERVAL_15M -> 15L to 0L
-            SyncScheduleMode.INTERVAL_1H -> 60L to 0L
-            SyncScheduleMode.INTERVAL_6H -> 360L to 0L
+            SyncScheduleMode.INTERVAL_15M -> 15L to 15L
+            SyncScheduleMode.INTERVAL_1H -> 60L to 60L
+            SyncScheduleMode.INTERVAL_6H -> 360L to 360L
             SyncScheduleMode.DAILY_TIME -> 24L * 60L to computeDelayMinutes(dailyHour, dailyMinute)
         }
 
         val req = PeriodicWorkRequestBuilder<FolderSyncWorker>(repeatMinutes, TimeUnit.MINUTES)
             .setConstraints(constraints)
             .setInitialDelay(initialDelayMinutes, TimeUnit.MINUTES)
+            .setInputData(workDataOf("isManual" to false))
             .build()
 
         wm.enqueueUniquePeriodicWork(
@@ -139,10 +163,11 @@ class SyncPrefs(context: Context) {
             .build()
         val req = OneTimeWorkRequestBuilder<FolderSyncWorker>()
             .setConstraints(constraints)
+            .setInputData(workDataOf("isManual" to true))
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork(
             ONETIME_WORK_NAME,
-            ExistingWorkPolicy.REPLACE,
+            ExistingWorkPolicy.KEEP,
             req
         )
     }

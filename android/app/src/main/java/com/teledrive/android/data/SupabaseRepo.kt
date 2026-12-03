@@ -26,6 +26,8 @@ data class DriveFolder(
     val id: String,
     val parentId: String?,
     val name: String,
+    val isStarred: Boolean,
+    val isTrashed: Boolean,
     val createdAt: String
 )
 
@@ -36,6 +38,8 @@ data class DriveFile(
     val sizeBytes: Long,
     val mimeType: String,
     val telegramMsgId: Long,
+    val isStarred: Boolean,
+    val isTrashed: Boolean,
     val createdAt: String
 )
 
@@ -69,6 +73,13 @@ class SupabaseRepo(context: Context) {
     var channelId: String?
         get() = prefs.getString("channel_id", null)
         set(value) { prefs.edit().putString("channel_id", value).apply() }
+
+    var storageQuotaBytes: Long?
+        get() {
+            val v = prefs.getLong("storage_quota_bytes", -1L)
+            return if (v < 0L) null else v
+        }
+        set(value) { prefs.edit().putLong("storage_quota_bytes", value ?: -1L).apply() }
 
     var appDisplayName: String
         get() = prefs.getString("app_display_name", "TeleDrive") ?: "TeleDrive"
@@ -123,6 +134,7 @@ class SupabaseRepo(context: Context) {
                 return@withContext Result.failure(Exception("Account is suspended or inactive."))
             }
             channelId = profile.telegramChannelId
+            storageQuotaBytes = profile.storageQuotaBytes
             Result.success(profile)
         } catch (e: Exception) {
             Result.failure(e)
@@ -185,20 +197,42 @@ class SupabaseRepo(context: Context) {
                 if (arr.length() == 0) return@withContext Result.failure(Exception("Profile not found"))
                 val obj = arr.getJSONObject(0)
                 val ch = if (obj.isNull("telegram_channel_id")) null else obj.optString("telegram_channel_id")
+                val quota = if (obj.isNull("storage_quota_bytes")) null else obj.optLong("storage_quota_bytes")
                 channelId = ch
+                storageQuotaBytes = quota
                 Result.success(
                     UserProfile(
                         id = obj.getString("id"),
                         email = obj.optString("email", userEmail.orEmpty()),
                         isActive = obj.optBoolean("is_active", true),
                         telegramChannelId = ch,
-                        storageQuotaBytes = if (obj.isNull("storage_quota_bytes")) null else obj.optLong("storage_quota_bytes"),
+                        storageQuotaBytes = quota,
                         expiresAt = if (obj.isNull("expires_at")) null else obj.optString("expires_at")
                     )
                 )
             }
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    suspend fun getTotalUsedBytes(): Long = withContext(Dispatchers.IO) {
+        val uid = userId ?: return@withContext 0L
+        try {
+            val req = authHeaders(
+                Request.Builder().url("$baseUrl/rest/v1/files?user_id=eq.$uid&select=size_bytes")
+            ).get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext 0L
+                val arr = JSONArray(resp.body?.string().orEmpty())
+                var sum = 0L
+                for (i in 0 until arr.length()) {
+                    sum += arr.getJSONObject(i).optLong("size_bytes", 0L)
+                }
+                sum
+            }
+        } catch (_: Exception) {
+            0L
         }
     }
 
@@ -224,28 +258,25 @@ class SupabaseRepo(context: Context) {
         }
     }
 
-    suspend fun listFolders(parentId: String?): Result<List<DriveFolder>> = withContext(Dispatchers.IO) {
-        try {
-            val uid = userId ?: return@withContext Result.failure(Exception("Not signed in"))
-            val parentFilter = if (parentId == null) "parent_id=is.null" else "parent_id=eq.$parentId"
-            val req = authHeaders(
-                Request.Builder().url("$baseUrl/rest/v1/folders?user_id=eq.$uid&$parentFilter&is_trashed=eq.false&order=name.asc")
-            ).get().build()
-            client.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) return@withContext Result.failure(Exception("Folders error (${resp.code})"))
-                Result.success(parseFolders(raw))
-            }
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+    suspend fun listFolders(parentId: String?): Result<List<DriveFolder>> {
+        val parentFilter = if (parentId == null) "parent_id=is.null" else "parent_id=eq.$parentId"
+        return queryFolders("$parentFilter&is_trashed=eq.false&order=name.asc")
     }
 
-    suspend fun listAllFolders(): Result<List<DriveFolder>> = withContext(Dispatchers.IO) {
+    suspend fun listStarredFolders(): Result<List<DriveFolder>> =
+        queryFolders("is_trashed=eq.false&is_starred=eq.true&order=name.asc")
+
+    suspend fun listTrashedFolders(): Result<List<DriveFolder>> =
+        queryFolders("is_trashed=eq.true&order=name.asc")
+
+    suspend fun listAllFolders(): Result<List<DriveFolder>> =
+        queryFolders("is_trashed=eq.false&order=name.asc")
+
+    private suspend fun queryFolders(filter: String): Result<List<DriveFolder>> = withContext(Dispatchers.IO) {
         try {
             val uid = userId ?: return@withContext Result.failure(Exception("Not signed in"))
             val req = authHeaders(
-                Request.Builder().url("$baseUrl/rest/v1/folders?user_id=eq.$uid&is_trashed=eq.false&order=name.asc")
+                Request.Builder().url("$baseUrl/rest/v1/folders?user_id=eq.$uid&$filter")
             ).get().build()
             client.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
@@ -267,6 +298,8 @@ class SupabaseRepo(context: Context) {
                         id = o.getString("id"),
                         parentId = if (o.isNull("parent_id")) null else o.optString("parent_id"),
                         name = o.getString("name"),
+                        isStarred = o.optBoolean("is_starred", false),
+                        isTrashed = o.optBoolean("is_trashed", false),
                         createdAt = o.optString("created_at")
                     )
                 )
@@ -302,6 +335,7 @@ class SupabaseRepo(context: Context) {
                 put("name", name.trim())
                 if (parentId != null) put("parent_id", parentId) else put("parent_id", JSONObject.NULL)
                 put("is_trashed", false)
+                put("is_starred", false)
             }.toString().toRequestBody(jsonType)
 
             val req = authHeaders(
@@ -328,8 +362,14 @@ class SupabaseRepo(context: Context) {
             if (newParentId != null) put("parent_id", newParentId) else put("parent_id", JSONObject.NULL)
         })
 
-    suspend fun trashFolder(folderId: String): Result<Unit> =
-        patchTable("folders", folderId, JSONObject().put("is_trashed", true))
+    suspend fun starFolder(folderId: String, starred: Boolean): Result<Unit> =
+        patchTable("folders", folderId, JSONObject().put("is_starred", starred))
+
+    suspend fun trashFolder(folderId: String, trashed: Boolean = true): Result<Unit> =
+        patchTable("folders", folderId, JSONObject().put("is_trashed", trashed))
+
+    suspend fun deleteForeverFolder(folderId: String): Result<Unit> =
+        deleteRow("folders", folderId)
 
     suspend fun renameFile(fileId: String, newName: String): Result<Unit> =
         patchTable("files", fileId, JSONObject().put("name", newName.trim()))
@@ -339,8 +379,14 @@ class SupabaseRepo(context: Context) {
             if (newFolderId != null) put("folder_id", newFolderId) else put("folder_id", JSONObject.NULL)
         })
 
-    suspend fun trashFile(fileId: String): Result<Unit> =
-        patchTable("files", fileId, JSONObject().put("is_trashed", true))
+    suspend fun starFile(fileId: String, starred: Boolean): Result<Unit> =
+        patchTable("files", fileId, JSONObject().put("is_starred", starred))
+
+    suspend fun trashFile(fileId: String, trashed: Boolean = true): Result<Unit> =
+        patchTable("files", fileId, JSONObject().put("is_trashed", trashed))
+
+    suspend fun deleteForeverFile(fileId: String): Result<Unit> =
+        deleteRow("files", fileId)
 
     private suspend fun patchTable(table: String, id: String, payload: JSONObject): Result<Unit> = withContext(Dispatchers.IO) {
         try {
@@ -358,12 +404,36 @@ class SupabaseRepo(context: Context) {
         }
     }
 
-    suspend fun listFiles(folderId: String?): Result<List<DriveFile>> = withContext(Dispatchers.IO) {
+    private suspend fun deleteRow(table: String, id: String): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val req = authHeaders(
+                Request.Builder().url("$baseUrl/rest/v1/$table?id=eq.$id")
+            ).delete().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext Result.failure(Exception("Delete $table failed (${resp.code})"))
+                Result.success(Unit)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun listFiles(folderId: String?): Result<List<DriveFile>> {
+        val folderFilter = if (folderId == null) "folder_id=is.null" else "folder_id=eq.$folderId"
+        return queryFiles("$folderFilter&is_trashed=eq.false&order=created_at.desc")
+    }
+
+    suspend fun listStarredFiles(): Result<List<DriveFile>> =
+        queryFiles("is_trashed=eq.false&is_starred=eq.true&order=created_at.desc")
+
+    suspend fun listTrashedFiles(): Result<List<DriveFile>> =
+        queryFiles("is_trashed=eq.true&order=created_at.desc")
+
+    private suspend fun queryFiles(filter: String): Result<List<DriveFile>> = withContext(Dispatchers.IO) {
         try {
             val uid = userId ?: return@withContext Result.failure(Exception("Not signed in"))
-            val folderFilter = if (folderId == null) "folder_id=is.null" else "folder_id=eq.$folderId"
             val req = authHeaders(
-                Request.Builder().url("$baseUrl/rest/v1/files?user_id=eq.$uid&$folderFilter&is_trashed=eq.false&order=created_at.desc")
+                Request.Builder().url("$baseUrl/rest/v1/files?user_id=eq.$uid&$filter")
             ).get().build()
             client.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
@@ -372,6 +442,12 @@ class SupabaseRepo(context: Context) {
                 val out = buildList {
                     for (i in 0 until arr.length()) {
                         val o = arr.getJSONObject(i)
+                        val msgIdsArr = o.optJSONArray("telegram_message_ids")
+                        val firstMsgId = if (msgIdsArr != null && msgIdsArr.length() > 0) {
+                            msgIdsArr.optLong(0, 0L)
+                        } else {
+                            o.optLong("telegram_msg_id", 0L)
+                        }
                         add(
                             DriveFile(
                                 id = o.getString("id"),
@@ -379,7 +455,9 @@ class SupabaseRepo(context: Context) {
                                 name = o.getString("name"),
                                 sizeBytes = o.optLong("size_bytes", 0L),
                                 mimeType = o.optString("mime_type", "application/octet-stream"),
-                                telegramMsgId = o.optLong("telegram_msg_id", 0L),
+                                telegramMsgId = firstMsgId,
+                                isStarred = o.optBoolean("is_starred", false),
+                                isTrashed = o.optBoolean("is_trashed", false),
                                 createdAt = o.optString("created_at")
                             )
                         )
@@ -392,13 +470,17 @@ class SupabaseRepo(context: Context) {
         }
     }
 
+    /**
+     * Matches the exact Supabase `files` schema used by the TeleDrive web app:
+     * user_id, folder_id, name, size_bytes, mime_type, telegram_channel_id, telegram_message_ids, is_trashed, is_starred
+     */
     suspend fun insertFileRecord(
         name: String,
         sizeBytes: Long,
         mimeType: String,
         folderId: String?,
-        telegramMsgId: Long,
-        telegramFileId: String
+        channelIdStr: String,
+        telegramMsgIds: List<Long>
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val uid = userId ?: return@withContext Result.failure(Exception("Not signed in"))
@@ -408,9 +490,10 @@ class SupabaseRepo(context: Context) {
                 put("name", name)
                 put("size_bytes", sizeBytes)
                 put("mime_type", mimeType)
-                put("telegram_msg_id", telegramMsgId)
-                put("telegram_file_id", telegramFileId)
+                put("telegram_channel_id", channelIdStr)
+                put("telegram_message_ids", JSONArray(telegramMsgIds))
                 put("is_trashed", false)
+                put("is_starred", false)
             }.toString().toRequestBody(jsonType)
 
             val req = authHeaders(
@@ -420,7 +503,10 @@ class SupabaseRepo(context: Context) {
             ).post(body).build()
 
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext Result.failure(Exception("Index save error (${resp.code})"))
+                if (!resp.isSuccessful) {
+                    val errBody = resp.body?.string().orEmpty()
+                    return@withContext Result.failure(Exception("Index save error (${resp.code}): $errBody"))
+                }
                 Result.success(Unit)
             }
         } catch (e: Exception) {

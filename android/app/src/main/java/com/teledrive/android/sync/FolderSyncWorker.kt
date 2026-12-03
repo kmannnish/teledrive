@@ -26,23 +26,27 @@ class FolderSyncWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
+        val isManual = inputData.getBoolean("isManual", false)
+        val modeLabel = if (isManual) "Manual sync" else "Auto sync"
         val syncPrefs = SyncPrefs(applicationContext)
         val initialFolders = syncPrefs.getFolders()
+
         if (initialFolders.isEmpty()) {
-            syncPrefs.lastSyncStatus = "No folders selected for auto-sync"
+            syncPrefs.lastSyncStatus = "$modeLabel: No folders selected"
             return Result.success()
         }
 
         val repo = SupabaseRepo(applicationContext)
         if (!repo.isSignedIn()) {
-            syncPrefs.lastSyncStatus = "Paused: Sign in to TeleDrive first"
+            syncPrefs.lastSyncStatus = "$modeLabel paused: Sign in first"
             return Result.failure()
         }
         repo.refreshSessionIfNeeded()
 
-        val channelId = repo.channelId?.toLongOrNull()
-        if (channelId == null) {
-            syncPrefs.lastSyncStatus = "Paused: Connect Telegram channel first"
+        val channelIdStr = repo.channelId
+        val channelId = channelIdStr?.toLongOrNull()
+        if (channelIdStr == null || channelId == null) {
+            syncPrefs.lastSyncStatus = "$modeLabel paused: Connect Telegram channel"
             return Result.failure()
         }
 
@@ -53,14 +57,16 @@ class FolderSyncWorker(
             waited++
         }
         if (tg.authState.value != TgAuthState.Ready) {
-            syncPrefs.lastSyncStatus = "Telegram not ready; will retry"
-            return Result.retry()
+            syncPrefs.lastSyncStatus = "$modeLabel: Telegram connecting, try again"
+            return Result.failure()
         }
 
         ensureNotificationChannel()
-        setForeground(createForegroundInfo("Scanning folders for new files...", 0, 0, indeterminate = true))
+        setForeground(createForegroundInfo("Scanning folders...", 0, 0, indeterminate = true))
+        SyncProgressBus.update(
+            SyncProgressState(isSyncing = true, isManual = isManual, currentFile = "Scanning folders...", doneCount = 0, totalCount = 0)
+        )
 
-        // Ensure each synced phone folder has a matching TeleDrive folder with the same name
         val updatedFolders = initialFolders.map { mapping ->
             if (mapping.remoteFolderId != null) {
                 mapping
@@ -73,7 +79,6 @@ class FolderSyncWorker(
             syncPrefs.saveFolders(updatedFolders)
         }
 
-        // Collect all pending files first so we can show exact done / remaining counts
         val pendingQueue = mutableListOf<Pair<SyncFolderMapping, DocumentFile>>()
         for (mapping in updatedFolders) {
             val tree = DocumentFile.fromTreeUri(applicationContext, Uri.parse(mapping.treeUri)) ?: continue
@@ -87,10 +92,10 @@ class FolderSyncWorker(
         }
 
         val totalFiles = pendingQueue.size
+        val dateStr = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()).format(Date())
         if (totalFiles == 0) {
-            val timeStr = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
-            syncPrefs.lastSyncStatus = "Up to date (0 new files) at $timeStr"
-            postSummaryNotification("TeleDrive Sync Complete", "All folders are already up to date.")
+            syncPrefs.lastSyncStatus = "$modeLabel: Up to date ($dateStr)"
+            SyncProgressBus.update(SyncProgressState(isSyncing = false, lastCompletedEpochMs = System.currentTimeMillis()))
             return Result.success()
         }
 
@@ -105,6 +110,15 @@ class FolderSyncWorker(
             val fileKey = "${doc.uri}|$size|$mod"
             val remaining = totalFiles - index
 
+            SyncProgressBus.update(
+                SyncProgressState(
+                    isSyncing = true,
+                    isManual = isManual,
+                    currentFile = name,
+                    doneCount = index,
+                    totalCount = totalFiles
+                )
+            )
             setForeground(
                 createForegroundInfo(
                     text = "Uploading $name ($index/$totalFiles done • $remaining remaining)",
@@ -130,15 +144,15 @@ class FolderSyncWorker(
                 }
                 val up = tg.uploadFile(channelId, tempFile, caption)
                 if (up.isSuccess) {
-                    val (msgId, remoteId) = up.getOrThrow()
+                    val (serverMsgId, _) = up.getOrThrow()
                     val mime = doc.type ?: "application/octet-stream"
                     val ins = repo.insertFileRecord(
                         name = name,
                         sizeBytes = size,
                         mimeType = mime,
                         folderId = mapping.remoteFolderId,
-                        telegramMsgId = msgId,
-                        telegramFileId = remoteId
+                        channelIdStr = channelIdStr,
+                        telegramMsgIds = listOf(serverMsgId)
                     )
                     if (ins.isSuccess) {
                         syncPrefs.markSynced(fileKey)
@@ -159,17 +173,25 @@ class FolderSyncWorker(
             }
         }
 
-        val timeStr = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
+        val doneTimeStr = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()).format(Date())
         val summary = if (failedCount > 0) {
             val errSuffix = lastError?.let { " ($it)" } ?: ""
-            "Synced $uploadedCount/$totalFiles file(s), $failedCount failed at $timeStr$errSuffix"
+            "$modeLabel: $uploadedCount/$totalFiles synced, $failedCount failed ($doneTimeStr)$errSuffix"
         } else {
-            "Synced $uploadedCount/$totalFiles file(s) at $timeStr"
+            "$modeLabel: $uploadedCount/$totalFiles synced ($doneTimeStr)"
         }
         syncPrefs.lastSyncStatus = summary
-        postSummaryNotification("TeleDrive Auto-Sync", summary)
+        SyncProgressBus.update(
+            SyncProgressState(
+                isSyncing = false,
+                isManual = isManual,
+                doneCount = uploadedCount,
+                totalCount = totalFiles,
+                lastCompletedEpochMs = System.currentTimeMillis()
+            )
+        )
 
-        return if (failedCount > 0 && uploadedCount == 0) Result.retry() else Result.success()
+        return Result.success()
     }
 
     private fun ensureNotificationChannel() {
@@ -189,9 +211,8 @@ class FolderSyncWorker(
     ): ForegroundInfo {
         val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle("TeleDrive Auto-Sync")
+            .setContentTitle("TeleDrive Sync")
             .setContentText(text)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setProgress(max, progress, indeterminate)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
@@ -203,21 +224,8 @@ class FolderSyncWorker(
         }
     }
 
-    private fun postSummaryNotification(title: String, text: String) {
-        val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_upload_done)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            .setAutoCancel(true)
-            .build()
-        nm.notify(SUMMARY_NOTIF_ID, notification)
-    }
-
     companion object {
         private const val CHANNEL_ID = "teledrive_sync"
         private const val NOTIF_ID = 4041
-        private const val SUMMARY_NOTIF_ID = 4042
     }
 }

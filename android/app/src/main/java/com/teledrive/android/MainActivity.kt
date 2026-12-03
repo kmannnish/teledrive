@@ -24,7 +24,9 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -38,11 +40,13 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import com.teledrive.android.data.DriveFile
@@ -50,6 +54,8 @@ import com.teledrive.android.data.DriveFolder
 import com.teledrive.android.data.SupabaseRepo
 import com.teledrive.android.sync.SyncFolderMapping
 import com.teledrive.android.sync.SyncPrefs
+import com.teledrive.android.sync.SyncProgressBus
+import com.teledrive.android.sync.SyncProgressState
 import com.teledrive.android.sync.SyncScheduleMode
 import com.teledrive.android.telegram.TelegramService
 import com.teledrive.android.telegram.TgAuthState
@@ -61,6 +67,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+
+enum class DriveSection { DRIVE, STARRED, TRASH, AUTOSYNC }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -91,13 +99,36 @@ fun TeleDriveApp() {
     val repo = remember { SupabaseRepo(context) }
     val tg = remember { TelegramService.getInstance(context) }
     val tgAuthState by tg.authState.collectAsState()
+    val syncProgress by SyncProgressBus.state.collectAsState()
 
     var signedIn by remember { mutableStateOf(repo.isSignedIn()) }
     var channelId by remember { mutableStateOf(repo.channelId) }
     var appTitle by remember { mutableStateOf(repo.appDisplayName) }
+    var totalUsedBytes by remember { mutableLongStateOf(0L) }
+    var searchQuery by remember { mutableStateOf("") }
+    var activeSection by remember { mutableStateOf(DriveSection.DRIVE) }
+
     var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var downloadingUpdate by remember { mutableStateOf(false) }
     var downloadProgress by remember { mutableIntStateOf(0) }
+
+    var showProfileDialog by remember { mutableStateOf(false) }
+    var currentChannelTitle by remember { mutableStateOf("Private Vault") }
+    var showRenameChannelDialog by remember { mutableStateOf(false) }
+    var channelNameInput by remember { mutableStateOf("") }
+    var showRenameAppDialog by remember { mutableStateOf(false) }
+    var appNameInput by remember { mutableStateOf(appTitle) }
+    var showNewFabSheet by remember { mutableStateOf(false) }
+    var triggerUploadFromFab by remember { mutableIntStateOf(0) }
+    var triggerNewFolderFromFab by remember { mutableIntStateOf(0) }
+
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+
+    fun refreshStorage() {
+        scope.launch {
+            totalUsedBytes = repo.getTotalUsedBytes()
+        }
+    }
 
     fun checkUpdates(showUpToDateToast: Boolean) {
         scope.launch {
@@ -118,6 +149,15 @@ fun TeleDriveApp() {
 
     LaunchedEffect(Unit) {
         checkUpdates(showUpToDateToast = false)
+    }
+
+    LaunchedEffect(signedIn, channelId, syncProgress.lastCompletedEpochMs) {
+        if (signedIn) {
+            refreshStorage()
+            channelId?.toLongOrNull()?.let { cid ->
+                tg.getChannelTitle(cid).onSuccess { currentChannelTitle = it }
+            }
+        }
     }
 
     availableUpdate?.let { update ->
@@ -168,10 +208,7 @@ fun TeleDriveApp() {
                 }
             },
             dismissButton = {
-                TextButton(
-                    onClick = { availableUpdate = null },
-                    enabled = !downloadingUpdate
-                ) {
+                TextButton(onClick = { availableUpdate = null }, enabled = !downloadingUpdate) {
                     Text("Later")
                 }
             }
@@ -200,63 +237,382 @@ fun TeleDriveApp() {
         return
     }
 
-    var selectedTab by remember { mutableIntStateOf(0) }
+    val numericChannelId = channelId!!.toLong()
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(appTitle, fontWeight = FontWeight.Bold) },
-                actions = {
-                    IconButton(onClick = { checkUpdates(showUpToDateToast = true) }) {
-                        Icon(Icons.Default.SystemUpdate, contentDescription = "Check for updates")
+    if (showRenameChannelDialog) {
+        AlertDialog(
+            onDismissRequest = { showRenameChannelDialog = false },
+            title = { Text("Rename Telegram Channel", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = channelNameInput,
+                    onValueChange = { channelNameInput = it },
+                    label = { Text("Channel Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val name = channelNameInput.trim()
+                    if (name.isBlank()) return@Button
+                    showRenameChannelDialog = false
+                    scope.launch {
+                        tg.renameChannel(numericChannelId, name).onSuccess {
+                            currentChannelTitle = name
+                            Toast.makeText(context, "Channel renamed to $name", Toast.LENGTH_SHORT).show()
+                        }.onFailure {
+                            Toast.makeText(context, "Rename failed: ${it.message}", Toast.LENGTH_LONG).show()
+                        }
                     }
-                    IconButton(onClick = {
-                        repo.signOut()
-                        signedIn = false
-                    }) {
-                        Icon(Icons.Default.Logout, contentDescription = "Sign out")
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { showRenameChannelDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showRenameAppDialog) {
+        AlertDialog(
+            onDismissRequest = { showRenameAppDialog = false },
+            title = { Text("Rename App Header", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = appNameInput,
+                    onValueChange = { appNameInput = it },
+                    label = { Text("Display Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    repo.appDisplayName = appNameInput.trim()
+                    appTitle = repo.appDisplayName
+                    showRenameAppDialog = false
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { showRenameAppDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showProfileDialog) {
+        val email = repo.userEmail ?: "TeleDrive User"
+        AlertDialog(
+            onDismissRequest = { showProfileDialog = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(
+                        modifier = Modifier.size(38.dp).clip(CircleShape).background(Color(0xFF2563EB)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(email.firstOrNull()?.uppercase() ?: "T", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                    Column {
+                        Text(appTitle, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                        Text(email, style = MaterialTheme.typography.bodySmall, color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-            )
-        },
-        bottomBar = {
-            NavigationBar {
-                NavigationBarItem(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    icon = { Icon(Icons.Default.Cloud, contentDescription = "Drive") },
-                    label = { Text("My Drive") }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Card(shape = RoundedCornerShape(12.dp)) {
+                        Column(modifier = Modifier.padding(12.dp).fillMaxWidth()) {
+                            Text("Storage Used", style = MaterialTheme.typography.labelMedium, color = Color.Gray)
+                            val quota = repo.storageQuotaBytes
+                            Text(
+                                if (quota != null) "${formatBytes(totalUsedBytes)} / ${formatBytes(quota)}"
+                                else "${formatBytes(totalUsedBytes)} • Unlimited",
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Telegram Vault", style = MaterialTheme.typography.labelMedium, color = Color.Gray)
+                            Text(currentChannelTitle, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Row {
+                            TextButton(onClick = {
+                                showProfileDialog = false
+                                channelNameInput = currentChannelTitle
+                                showRenameChannelDialog = true
+                            }) { Text("Rename") }
+                            TextButton(onClick = {
+                                showProfileDialog = false
+                                scope.launch {
+                                    repo.updateTelegramChannel(null)
+                                    channelId = null
+                                }
+                            }) { Text("Switch") }
+                        }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column {
+                            Text("App Name", style = MaterialTheme.typography.labelMedium, color = Color.Gray)
+                            Text(appTitle, fontWeight = FontWeight.Medium)
+                        }
+                        TextButton(onClick = {
+                            showProfileDialog = false
+                            appNameInput = appTitle
+                            showRenameAppDialog = true
+                        }) { Text("Rename") }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Version v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                        TextButton(onClick = {
+                            showProfileDialog = false
+                            checkUpdates(showUpToDateToast = true)
+                        }) { Text("Check Updates") }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showProfileDialog = false
+                        repo.signOut()
+                        signedIn = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Sign Out") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showProfileDialog = false }) { Text("Close") }
+            }
+        )
+    }
+
+    if (showNewFabSheet) {
+        ModalBottomSheet(onDismissRequest = { showNewFabSheet = false }) {
+            Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp).padding(bottom = 24.dp)) {
+                Text("Create or Upload", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(12.dp))
+                ListItem(
+                    headlineContent = { Text("Upload File(s)") },
+                    leadingContent = { Icon(Icons.Default.UploadFile, null, tint = Color(0xFF2563EB)) },
+                    modifier = Modifier.clickable {
+                        showNewFabSheet = false
+                        triggerUploadFromFab++
+                    }
                 )
-                NavigationBarItem(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.Default.Sync, contentDescription = "Auto-Sync") },
-                    label = { Text("Auto-Sync") }
+                ListItem(
+                    headlineContent = { Text("New Folder") },
+                    leadingContent = { Icon(Icons.Default.CreateNewFolder, null, tint = Color(0xFFF59E0B)) },
+                    modifier = Modifier.clickable {
+                        showNewFabSheet = false
+                        triggerNewFolderFromFab++
+                    }
                 )
             }
         }
-    ) { padding ->
-        Box(modifier = Modifier.padding(padding).fillMaxSize()) {
-            if (selectedTab == 0) {
-                DriveScreen(repo = repo, tg = tg, channelId = channelId!!.toLong())
-            } else {
-                AutoSyncScreen(
-                    repo = repo,
-                    tg = tg,
-                    channelId = channelId!!.toLong(),
-                    appTitle = appTitle,
-                    onAppTitleChange = { newTitle ->
-                        repo.appDisplayName = newTitle
-                        appTitle = repo.appDisplayName
-                    },
-                    onSwitchChannel = {
-                        scope.launch {
-                            repo.updateTelegramChannel(null)
-                            channelId = null
+    }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            ModalDrawerSheet(modifier = Modifier.width(290.dp)) {
+                Column(modifier = Modifier.padding(20.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Icon(Icons.Default.Cloud, null, tint = Color(0xFF2563EB), modifier = Modifier.size(30.dp))
+                        Text(appTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.height(18.dp))
+                    NavigationDrawerItem(
+                        label = { Text("My Drive") },
+                        selected = activeSection == DriveSection.DRIVE,
+                        onClick = {
+                            activeSection = DriveSection.DRIVE
+                            scope.launch { drawerState.close() }
+                        },
+                        icon = { Icon(Icons.Default.Folder, null) }
+                    )
+                    NavigationDrawerItem(
+                        label = { Text("Starred") },
+                        selected = activeSection == DriveSection.STARRED,
+                        onClick = {
+                            activeSection = DriveSection.STARRED
+                            scope.launch { drawerState.close() }
+                        },
+                        icon = { Icon(Icons.Default.Star, null) }
+                    )
+                    NavigationDrawerItem(
+                        label = { Text("Trash") },
+                        selected = activeSection == DriveSection.TRASH,
+                        onClick = {
+                            activeSection = DriveSection.TRASH
+                            scope.launch { drawerState.close() }
+                        },
+                        icon = { Icon(Icons.Default.Delete, null) }
+                    )
+                    NavigationDrawerItem(
+                        label = { Text("Auto-Sync") },
+                        selected = activeSection == DriveSection.AUTOSYNC,
+                        onClick = {
+                            activeSection = DriveSection.AUTOSYNC
+                            scope.launch { drawerState.close() }
+                        },
+                        icon = { Icon(Icons.Default.Sync, null) }
+                    )
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 14.dp))
+
+                    val quota = repo.storageQuotaBytes
+                    Text("Storage", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(
+                        progress = {
+                            if (quota != null && quota > 0L) (totalUsedBytes.toFloat() / quota.toFloat()).coerceIn(0.05f, 1f)
+                            else 0.2f
+                        },
+                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp))
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        if (quota != null) "${formatBytes(totalUsedBytes)} of ${formatBytes(quota)} used"
+                        else "${formatBytes(totalUsedBytes)} used (Unlimited)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.Gray
+                    )
+
+                    Spacer(Modifier.height(16.dp))
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            checkUpdates(showUpToDateToast = true)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.SystemUpdate, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Check Updates (v${BuildConfig.VERSION_NAME})")
+                    }
+                }
+            }
+        }
+    ) {
+        Scaffold(
+            topBar = {
+                // Google Drive–style Pill Search Bar + Menu + Profile Avatar
+                Surface(shadowElevation = 0.dp, color = MaterialTheme.colorScheme.surface) {
+                    Column(modifier = Modifier.statusBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp)) {
+                        Surface(
+                            shape = RoundedCornerShape(28.dp),
+                            color = Color(0xFFF1F5F9),
+                            modifier = Modifier.fillMaxWidth().height(50.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                                    Icon(Icons.Default.Menu, contentDescription = "Menu")
+                                }
+                                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                    if (searchQuery.isEmpty()) {
+                                        Text("Search in $appTitle", color = Color.Gray, fontSize = 15.sp)
+                                    }
+                                    BasicTextField(
+                                        value = searchQuery,
+                                        onValueChange = { searchQuery = it },
+                                        singleLine = true,
+                                        textStyle = TextStyle(fontSize = 15.sp, color = Color(0xFF0F172A)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { searchQuery = "" }) {
+                                        Icon(Icons.Default.Close, contentDescription = "Clear")
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .padding(end = 6.dp)
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF2563EB))
+                                        .clickable { showProfileDialog = true },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        repo.userEmail?.firstOrNull()?.uppercase() ?: "T",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp
+                                    )
+                                }
+                            }
                         }
-                    },
-                    onCheckUpdates = { checkUpdates(showUpToDateToast = true) }
-                )
+                    }
+                }
+            },
+            floatingActionButton = {
+                if (activeSection == DriveSection.DRIVE) {
+                    FloatingActionButton(
+                        onClick = { showNewFabSheet = true },
+                        containerColor = Color(0xFF2563EB),
+                        contentColor = Color.White,
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = "New")
+                    }
+                }
+            },
+            bottomBar = {
+                NavigationBar {
+                    NavigationBarItem(
+                        selected = activeSection == DriveSection.DRIVE || activeSection == DriveSection.TRASH,
+                        onClick = { activeSection = DriveSection.DRIVE },
+                        icon = { Icon(Icons.Default.Folder, contentDescription = "My Drive") },
+                        label = { Text("My Drive") }
+                    )
+                    NavigationBarItem(
+                        selected = activeSection == DriveSection.STARRED,
+                        onClick = { activeSection = DriveSection.STARRED },
+                        icon = { Icon(Icons.Default.Star, contentDescription = "Starred") },
+                        label = { Text("Starred") }
+                    )
+                    NavigationBarItem(
+                        selected = activeSection == DriveSection.AUTOSYNC,
+                        onClick = { activeSection = DriveSection.AUTOSYNC },
+                        icon = { Icon(Icons.Default.Sync, contentDescription = "Auto-Sync") },
+                        label = { Text("Auto-Sync") }
+                    )
+                }
+            }
+        ) { padding ->
+            Box(modifier = Modifier.padding(padding).fillMaxSize()) {
+                if (activeSection == DriveSection.AUTOSYNC) {
+                    AutoSyncScreen(
+                        repo = repo,
+                        tg = tg,
+                        channelId = numericChannelId,
+                        appTitle = appTitle,
+                        syncProgress = syncProgress,
+                        onAppTitleChange = { newTitle ->
+                            repo.appDisplayName = newTitle
+                            appTitle = repo.appDisplayName
+                        },
+                        onSwitchChannel = {
+                            scope.launch {
+                                repo.updateTelegramChannel(null)
+                                channelId = null
+                            }
+                        },
+                        onCheckUpdates = { checkUpdates(showUpToDateToast = true) }
+                    )
+                } else {
+                    DriveScreen(
+                        repo = repo,
+                        tg = tg,
+                        channelId = numericChannelId,
+                        section = activeSection,
+                        searchQuery = searchQuery,
+                        syncProgress = syncProgress,
+                        triggerUpload = triggerUploadFromFab,
+                        triggerNewFolder = triggerNewFolderFromFab,
+                        onStorageChanged = { refreshStorage() }
+                    )
+                }
             }
         }
     }
@@ -291,26 +647,22 @@ fun LoginScreen(repo: SupabaseRepo, appTitle: String, onSuccess: () -> Unit) {
                 }
             },
             confirmButton = {
-                Button(
-                    onClick = {
-                        val target = resetEmail.trim()
-                        if (target.isBlank()) return@Button
-                        showForgotDialog = false
-                        scope.launch {
-                            val res = repo.sendPasswordReset(target)
-                            if (res.isSuccess) {
-                                notice = "Password reset link sent to $target"
-                                error = null
-                            } else {
-                                Toast.makeText(context, res.exceptionOrNull()?.message ?: "Failed to send reset link", Toast.LENGTH_LONG).show()
-                            }
+                Button(onClick = {
+                    val target = resetEmail.trim()
+                    if (target.isBlank()) return@Button
+                    showForgotDialog = false
+                    scope.launch {
+                        val res = repo.sendPasswordReset(target)
+                        if (res.isSuccess) {
+                            notice = "Password reset link sent to $target"
+                            error = null
+                        } else {
+                            Toast.makeText(context, res.exceptionOrNull()?.message ?: "Failed to send reset link", Toast.LENGTH_LONG).show()
                         }
                     }
-                ) { Text("Send Link") }
+                }) { Text("Send Link") }
             },
-            dismissButton = {
-                TextButton(onClick = { showForgotDialog = false }) { Text("Cancel") }
-            }
+            dismissButton = { TextButton(onClick = { showForgotDialog = false }) { Text("Cancel") } }
         )
     }
 
@@ -532,13 +884,12 @@ fun FileThumbnail(
     var bitmap by remember(file.id) { mutableStateOf<ImageBitmap?>(null) }
 
     LaunchedEffect(file.id) {
-        if (file.mimeType.startsWith("image/")) {
+        if (file.mimeType.startsWith("image/") && file.telegramMsgId > 0L) {
             val f = tg.downloadThumbnailFile(channelId, file.telegramMsgId)
             if (f != null && f.exists()) {
-                val decoded = withContext(Dispatchers.IO) {
+                bitmap = withContext(Dispatchers.IO) {
                     BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap()
                 }
-                bitmap = decoded
             }
         }
     }
@@ -571,13 +922,28 @@ fun FileThumbnail(
 }
 
 @Composable
-fun DriveScreen(repo: SupabaseRepo, tg: TelegramService, channelId: Long) {
+fun DriveScreen(
+    repo: SupabaseRepo,
+    tg: TelegramService,
+    channelId: Long,
+    section: DriveSection,
+    searchQuery: String,
+    syncProgress: SyncProgressState,
+    triggerUpload: Int,
+    triggerNewFolder: Int,
+    onStorageChanged: () -> Unit
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     var folderStack by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
-    val currentFolderId = folderStack.lastOrNull()?.first
-    val currentTitle = folderStack.lastOrNull()?.second ?: "My Drive"
+    val currentFolderId = if (section == DriveSection.DRIVE) folderStack.lastOrNull()?.first else null
+    val currentTitle = when (section) {
+        DriveSection.DRIVE -> folderStack.lastOrNull()?.second ?: "My Drive"
+        DriveSection.STARRED -> "Starred"
+        DriveSection.TRASH -> "Trash"
+        DriveSection.AUTOSYNC -> "Auto-Sync"
+    }
 
     var folders by remember { mutableStateOf<List<DriveFolder>>(emptyList()) }
     var files by remember { mutableStateOf<List<DriveFile>>(emptyList()) }
@@ -585,25 +951,80 @@ fun DriveScreen(repo: SupabaseRepo, tg: TelegramService, channelId: Long) {
     var uploading by remember { mutableStateOf(false) }
     var isGridView by remember { mutableStateOf(true) }
 
-    // Dialog states for advanced folder/file actions
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
-    var renameTarget by remember { mutableStateOf<Triple<Boolean, String, String>?>(null) } // (isFolder, id, currentName)
+    var renameTarget by remember { mutableStateOf<Triple<Boolean, String, String>?>(null) }
     var renameInput by remember { mutableStateOf("") }
-    var moveTarget by remember { mutableStateOf<Triple<Boolean, String, String>?>(null) } // (isFolder, id, name)
+    var moveTarget by remember { mutableStateOf<Triple<Boolean, String, String>?>(null) }
     var allFoldersForMove by remember { mutableStateOf<List<DriveFolder>>(emptyList()) }
     var detailsTarget by remember { mutableStateOf<Pair<String, List<Pair<String, String>>>?>(null) }
 
     fun reload() {
         scope.launch {
             loading = true
-            repo.listFolders(currentFolderId).onSuccess { folders = it }
-            repo.listFiles(currentFolderId).onSuccess { files = it }
+            when (section) {
+                DriveSection.DRIVE -> {
+                    repo.listFolders(currentFolderId).onSuccess { folders = it }
+                    repo.listFiles(currentFolderId).onSuccess { files = it }
+                }
+                DriveSection.STARRED -> {
+                    repo.listStarredFolders().onSuccess { folders = it }
+                    repo.listStarredFiles().onSuccess { files = it }
+                }
+                DriveSection.TRASH -> {
+                    repo.listTrashedFolders().onSuccess { folders = it }
+                    repo.listTrashedFiles().onSuccess { files = it }
+                }
+                DriveSection.AUTOSYNC -> Unit
+            }
             loading = false
+            onStorageChanged()
         }
     }
 
-    LaunchedEffect(currentFolderId) { reload() }
+    LaunchedEffect(section, currentFolderId, syncProgress.lastCompletedEpochMs) {
+        reload()
+    }
+
+    val pickFilesLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch {
+            uploading = true
+            var done = 0
+            var failMsg: String? = null
+            for (uri in uris) {
+                val name = queryFileName(context, uri) ?: "upload_${System.currentTimeMillis()}"
+                val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+                val safeName = name.replace(Regex("[/\\\\]"), "_")
+                val tmp = File(context.cacheDir, "up_${System.currentTimeMillis()}_$safeName")
+                try {
+                    context.contentResolver.openInputStream(uri)?.use { i -> tmp.outputStream().use { o -> i.copyTo(o) } }
+                    val size = tmp.length()
+                    val caption = if (currentFolderId != null) "folder:$currentFolderId | $name" else name
+                    val up = tg.uploadFile(channelId, tmp, caption).getOrThrow()
+                    repo.insertFileRecord(name, size, mime, currentFolderId, channelId.toString(), listOf(up.first)).getOrThrow()
+                    done++
+                } catch (e: Exception) {
+                    failMsg = e.message
+                } finally {
+                    tmp.delete()
+                }
+            }
+            uploading = false
+            val msg = if (failMsg != null && done == 0) "Upload failed: $failMsg" else "Uploaded $done file(s)"
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            reload()
+        }
+    }
+
+    LaunchedEffect(triggerUpload) {
+        if (triggerUpload > 0) pickFilesLauncher.launch(arrayOf("*/*"))
+    }
+    LaunchedEffect(triggerNewFolder) {
+        if (triggerNewFolder > 0) showCreateFolderDialog = true
+    }
 
     if (showCreateFolderDialog) {
         AlertDialog(
@@ -630,9 +1051,7 @@ fun DriveScreen(repo: SupabaseRepo, tg: TelegramService, channelId: Long) {
                     }
                 }) { Text("Create") }
             },
-            dismissButton = {
-                TextButton(onClick = { showCreateFolderDialog = false }) { Text("Cancel") }
-            }
+            dismissButton = { TextButton(onClick = { showCreateFolderDialog = false }) { Text("Cancel") } }
         )
     }
 
@@ -661,9 +1080,7 @@ fun DriveScreen(repo: SupabaseRepo, tg: TelegramService, channelId: Long) {
                     }
                 }) { Text("Save") }
             },
-            dismissButton = {
-                TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
-            }
+            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancel") } }
         )
     }
 
@@ -724,39 +1141,6 @@ fun DriveScreen(repo: SupabaseRepo, tg: TelegramService, channelId: Long) {
         )
     }
 
-    val pickFilesLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        scope.launch {
-            uploading = true
-            var done = 0
-            var failMsg: String? = null
-            for (uri in uris) {
-                val name = queryFileName(context, uri) ?: "upload_${System.currentTimeMillis()}"
-                val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
-                val safeName = name.replace(Regex("[/\\\\]"), "_")
-                val tmp = File(context.cacheDir, "up_${System.currentTimeMillis()}_$safeName")
-                try {
-                    context.contentResolver.openInputStream(uri)?.use { i -> tmp.outputStream().use { o -> i.copyTo(o) } }
-                    val size = tmp.length()
-                    val caption = if (currentFolderId != null) "folder:$currentFolderId | $name" else name
-                    val up = tg.uploadFile(channelId, tmp, caption).getOrThrow()
-                    repo.insertFileRecord(name, size, mime, currentFolderId, up.first, up.second).getOrThrow()
-                    done++
-                } catch (e: Exception) {
-                    failMsg = e.message
-                } finally {
-                    tmp.delete()
-                }
-            }
-            uploading = false
-            val msg = if (failMsg != null && done == 0) "Upload failed: $failMsg" else "Uploaded $done file(s)"
-            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-            reload()
-        }
-    }
-
     fun downloadFile(file: DriveFile) {
         scope.launch {
             Toast.makeText(context, "Downloading ${file.name}...", Toast.LENGTH_SHORT).show()
@@ -775,14 +1159,57 @@ fun DriveScreen(repo: SupabaseRepo, tg: TelegramService, channelId: Long) {
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize().padding(14.dp)) {
+    val filteredFolders = remember(folders, searchQuery) {
+        if (searchQuery.isBlank()) folders else folders.filter { it.name.contains(searchQuery.trim(), ignoreCase = true) }
+    }
+    val filteredFiles = remember(files, searchQuery) {
+        if (searchQuery.isBlank()) files else files.filter { it.name.contains(searchQuery.trim(), ignoreCase = true) }
+    }
+
+    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
+        // Live Sync Progress Banner inside My Drive Top Bar
+        if (syncProgress.isSyncing) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFFEFF6FF)),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text(
+                            if (syncProgress.totalCount > 0)
+                                "Syncing ${syncProgress.currentFile} • ${syncProgress.doneCount}/${syncProgress.totalCount} done (${syncProgress.remainingCount} left)"
+                            else syncProgress.currentFile,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (syncProgress.totalCount > 0) {
+                        LinearProgressIndicator(
+                            progress = { (syncProgress.doneCount.toFloat() / syncProgress.totalCount.toFloat()).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp))
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)))
+                    }
+                }
+            }
+        }
+
+        if (uploading) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp))
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                if (folderStack.isNotEmpty()) {
+                if (section == DriveSection.DRIVE && folderStack.isNotEmpty()) {
                     IconButton(onClick = { folderStack = folderStack.dropLast(1) }) {
                         Icon(Icons.Default.ArrowBack, contentDescription = "Back")
                     }
@@ -802,46 +1229,43 @@ fun DriveScreen(repo: SupabaseRepo, tg: TelegramService, channelId: Long) {
                         contentDescription = "Toggle View"
                     )
                 }
-                IconButton(onClick = { showCreateFolderDialog = true }) {
-                    Icon(Icons.Default.CreateNewFolder, contentDescription = "New Folder")
-                }
                 IconButton(onClick = { reload() }) {
                     Icon(Icons.Default.Refresh, contentDescription = "Refresh")
-                }
-                Button(
-                    onClick = { pickFilesLauncher.launch(arrayOf("*/*")) },
-                    enabled = !uploading,
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                ) {
-                    Icon(Icons.Default.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (uploading) "..." else "Upload", style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(6.dp))
 
         if (loading) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
-        } else if (folders.isEmpty() && files.isEmpty()) {
+        } else if (filteredFolders.isEmpty() && filteredFiles.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("This folder is empty. Tap Upload or create a folder.", color = Color.Gray)
+                Text(
+                    when (section) {
+                        DriveSection.TRASH -> "Trash is empty."
+                        DriveSection.STARRED -> "No starred items yet."
+                        else -> "This folder is empty. Tap + to upload or create a folder."
+                    },
+                    color = Color.Gray
+                )
             }
         } else if (isGridView) {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 152.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(bottom = 84.dp)
             ) {
-                items(folders, key = { "f_${it.id}" }) { folder ->
+                items(filteredFolders, key = { "f_${it.id}" }) { folder ->
                     var menuOpen by remember { mutableStateOf(false) }
                     Card(
                         modifier = Modifier.fillMaxWidth().clickable {
-                            folderStack = folderStack + (folder.id to folder.name)
+                            if (section == DriveSection.DRIVE) {
+                                folderStack = folderStack + (folder.id to folder.name)
+                            }
                         },
                         shape = RoundedCornerShape(14.dp)
                     ) {
@@ -859,9 +1283,16 @@ fun DriveScreen(repo: SupabaseRepo, tg: TelegramService, channelId: Long) {
                                 IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(28.dp)) {
                                     Icon(Icons.Default.MoreVert, contentDescription = "Options", modifier = Modifier.size(18.dp))
                                 }
-                                FolderMenu(
+                                ItemActionMenu(
                                     expanded = menuOpen,
+                                    isFolder = true,
+                                    isStarred = folder.isStarred,
+                                    isTrash = section == DriveSection.TRASH,
                                     onDismiss = { menuOpen = false },
+                                    onDownload = null,
+                                    onStarToggle = {
+                                        scope.launch { repo.starFolder(folder.id, !folder.isStarred).onSuccess { reload() } }
+                                    },
                                     onRename = {
                                         renameInput = folder.name
                                         renameTarget = Triple(true, folder.id, folder.name)
@@ -872,8 +1303,11 @@ fun DriveScreen(repo: SupabaseRepo, tg: TelegramService, channelId: Long) {
                                             moveTarget = Triple(true, folder.id, folder.name)
                                         }
                                     },
-                                    onDelete = {
-                                        scope.launch { repo.trashFolder(folder.id).onSuccess { reload() } }
+                                    onTrashOrRestore = {
+                                        scope.launch { repo.trashFolder(folder.id, section != DriveSection.TRASH).onSuccess { reload() } }
+                                    },
+                                    onDeleteForever = {
+                                        scope.launch { repo.deleteForeverFolder(folder.id).onSuccess { reload() } }
                                     },
                                     onDetails = {
                                         detailsTarget = folder.name to listOf("Type" to "Folder", "Created" to folder.createdAt.take(10))
@@ -884,7 +1318,7 @@ fun DriveScreen(repo: SupabaseRepo, tg: TelegramService, channelId: Long) {
                     }
                 }
 
-                items(files, key = { "file_${it.id}" }) { file ->
+                items(filteredFiles, key = { "file_${it.id}" }) { file ->
                     var menuOpen by remember { mutableStateOf(false) }
                     Card(
                         modifier = Modifier.fillMaxWidth().clickable { downloadFile(file) },
@@ -910,10 +1344,16 @@ fun DriveScreen(repo: SupabaseRepo, tg: TelegramService, channelId: Long) {
                                     IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(28.dp)) {
                                         Icon(Icons.Default.MoreVert, contentDescription = "Options", modifier = Modifier.size(18.dp))
                                     }
-                                    FileMenu(
+                                    ItemActionMenu(
                                         expanded = menuOpen,
+                                        isFolder = false,
+                                        isStarred = file.isStarred,
+                                        isTrash = section == DriveSection.TRASH,
                                         onDismiss = { menuOpen = false },
                                         onDownload = { downloadFile(file) },
+                                        onStarToggle = {
+                                            scope.launch { repo.starFile(file.id, !file.isStarred).onSuccess { reload() } }
+                                        },
                                         onRename = {
                                             renameInput = file.name
                                             renameTarget = Triple(false, file.id, file.name)
@@ -924,8 +1364,11 @@ fun DriveScreen(repo: SupabaseRepo, tg: TelegramService, channelId: Long) {
                                                 moveTarget = Triple(false, file.id, file.name)
                                             }
                                         },
-                                        onDelete = {
-                                            scope.launch { repo.trashFile(file.id).onSuccess { reload() } }
+                                        onTrashOrRestore = {
+                                            scope.launch { repo.trashFile(file.id, section != DriveSection.TRASH).onSuccess { reload() } }
+                                        },
+                                        onDeleteForever = {
+                                            scope.launch { repo.deleteForeverFile(file.id).onSuccess { reload() } }
                                         },
                                         onDetails = {
                                             detailsTarget = file.name to listOf(
@@ -942,12 +1385,17 @@ fun DriveScreen(repo: SupabaseRepo, tg: TelegramService, channelId: Long) {
                 }
             }
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(folders, key = { "lf_${it.id}" }) { folder ->
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 84.dp)
+            ) {
+                items(filteredFolders, key = { "lf_${it.id}" }) { folder ->
                     var menuOpen by remember { mutableStateOf(false) }
                     Card(
                         modifier = Modifier.fillMaxWidth().clickable {
-                            folderStack = folderStack + (folder.id to folder.name)
+                            if (section == DriveSection.DRIVE) {
+                                folderStack = folderStack + (folder.id to folder.name)
+                            }
                         },
                         shape = RoundedCornerShape(12.dp)
                     ) {
@@ -965,9 +1413,16 @@ fun DriveScreen(repo: SupabaseRepo, tg: TelegramService, channelId: Long) {
                                 IconButton(onClick = { menuOpen = true }) {
                                     Icon(Icons.Default.MoreVert, contentDescription = "Options")
                                 }
-                                FolderMenu(
+                                ItemActionMenu(
                                     expanded = menuOpen,
+                                    isFolder = true,
+                                    isStarred = folder.isStarred,
+                                    isTrash = section == DriveSection.TRASH,
                                     onDismiss = { menuOpen = false },
+                                    onDownload = null,
+                                    onStarToggle = {
+                                        scope.launch { repo.starFolder(folder.id, !folder.isStarred).onSuccess { reload() } }
+                                    },
                                     onRename = {
                                         renameInput = folder.name
                                         renameTarget = Triple(true, folder.id, folder.name)
@@ -978,8 +1433,11 @@ fun DriveScreen(repo: SupabaseRepo, tg: TelegramService, channelId: Long) {
                                             moveTarget = Triple(true, folder.id, folder.name)
                                         }
                                     },
-                                    onDelete = {
-                                        scope.launch { repo.trashFolder(folder.id).onSuccess { reload() } }
+                                    onTrashOrRestore = {
+                                        scope.launch { repo.trashFolder(folder.id, section != DriveSection.TRASH).onSuccess { reload() } }
+                                    },
+                                    onDeleteForever = {
+                                        scope.launch { repo.deleteForeverFolder(folder.id).onSuccess { reload() } }
                                     },
                                     onDetails = {
                                         detailsTarget = folder.name to listOf("Type" to "Folder", "Created" to folder.createdAt.take(10))
@@ -989,7 +1447,8 @@ fun DriveScreen(repo: SupabaseRepo, tg: TelegramService, channelId: Long) {
                         }
                     }
                 }
-                items(files, key = { "lfile_${it.id}" }) { file ->
+
+                items(filteredFiles, key = { "lfile_${it.id}" }) { file ->
                     var menuOpen by remember { mutableStateOf(false) }
                     Card(
                         modifier = Modifier.fillMaxWidth().clickable { downloadFile(file) },
@@ -1017,10 +1476,16 @@ fun DriveScreen(repo: SupabaseRepo, tg: TelegramService, channelId: Long) {
                                 IconButton(onClick = { menuOpen = true }) {
                                     Icon(Icons.Default.MoreVert, contentDescription = "Options")
                                 }
-                                FileMenu(
+                                ItemActionMenu(
                                     expanded = menuOpen,
+                                    isFolder = false,
+                                    isStarred = file.isStarred,
+                                    isTrash = section == DriveSection.TRASH,
                                     onDismiss = { menuOpen = false },
                                     onDownload = { downloadFile(file) },
+                                    onStarToggle = {
+                                        scope.launch { repo.starFile(file.id, !file.isStarred).onSuccess { reload() } }
+                                    },
                                     onRename = {
                                         renameInput = file.name
                                         renameTarget = Triple(false, file.id, file.name)
@@ -1031,8 +1496,11 @@ fun DriveScreen(repo: SupabaseRepo, tg: TelegramService, channelId: Long) {
                                             moveTarget = Triple(false, file.id, file.name)
                                         }
                                     },
-                                    onDelete = {
-                                        scope.launch { repo.trashFile(file.id).onSuccess { reload() } }
+                                    onTrashOrRestore = {
+                                        scope.launch { repo.trashFile(file.id, section != DriveSection.TRASH).onSuccess { reload() } }
+                                    },
+                                    onDeleteForever = {
+                                        scope.launch { repo.deleteForeverFile(file.id).onSuccess { reload() } }
                                     },
                                     onDetails = {
                                         detailsTarget = file.name to listOf(
@@ -1052,38 +1520,38 @@ fun DriveScreen(repo: SupabaseRepo, tg: TelegramService, channelId: Long) {
 }
 
 @Composable
-private fun FolderMenu(
+private fun ItemActionMenu(
     expanded: Boolean,
+    isFolder: Boolean,
+    isStarred: Boolean,
+    isTrash: Boolean,
     onDismiss: () -> Unit,
+    onDownload: (() -> Unit)?,
+    onStarToggle: () -> Unit,
     onRename: () -> Unit,
     onMove: () -> Unit,
-    onDelete: () -> Unit,
+    onTrashOrRestore: () -> Unit,
+    onDeleteForever: () -> Unit,
     onDetails: () -> Unit
 ) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
-        DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Default.Edit, null) }, onClick = { onDismiss(); onRename() })
-        DropdownMenuItem(text = { Text("Move") }, leadingIcon = { Icon(Icons.Default.DriveFileMove, null) }, onClick = { onDismiss(); onMove() })
-        DropdownMenuItem(text = { Text("Details") }, leadingIcon = { Icon(Icons.Default.Info, null) }, onClick = { onDismiss(); onDetails() })
-        DropdownMenuItem(text = { Text("Delete", color = Color.Red) }, leadingIcon = { Icon(Icons.Default.Delete, null, tint = Color.Red) }, onClick = { onDismiss(); onDelete() })
-    }
-}
-
-@Composable
-private fun FileMenu(
-    expanded: Boolean,
-    onDismiss: () -> Unit,
-    onDownload: () -> Unit,
-    onRename: () -> Unit,
-    onMove: () -> Unit,
-    onDelete: () -> Unit,
-    onDetails: () -> Unit
-) {
-    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
-        DropdownMenuItem(text = { Text("Download") }, leadingIcon = { Icon(Icons.Default.Download, null) }, onClick = { onDismiss(); onDownload() })
-        DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Default.Edit, null) }, onClick = { onDismiss(); onRename() })
-        DropdownMenuItem(text = { Text("Move") }, leadingIcon = { Icon(Icons.Default.DriveFileMove, null) }, onClick = { onDismiss(); onMove() })
-        DropdownMenuItem(text = { Text("Details") }, leadingIcon = { Icon(Icons.Default.Info, null) }, onClick = { onDismiss(); onDetails() })
-        DropdownMenuItem(text = { Text("Delete", color = Color.Red) }, leadingIcon = { Icon(Icons.Default.Delete, null, tint = Color.Red) }, onClick = { onDismiss(); onDelete() })
+        if (!isTrash) {
+            if (!isFolder && onDownload != null) {
+                DropdownMenuItem(text = { Text("Download") }, leadingIcon = { Icon(Icons.Default.Download, null) }, onClick = { onDismiss(); onDownload() })
+            }
+            DropdownMenuItem(
+                text = { Text(if (isStarred) "Remove Star" else "Add to Starred") },
+                leadingIcon = { Icon(Icons.Default.Star, null, tint = if (isStarred) Color(0xFFF59E0B) else LocalContentColor.current) },
+                onClick = { onDismiss(); onStarToggle() }
+            )
+            DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Default.Edit, null) }, onClick = { onDismiss(); onRename() })
+            DropdownMenuItem(text = { Text("Move") }, leadingIcon = { Icon(Icons.Default.DriveFileMove, null) }, onClick = { onDismiss(); onMove() })
+            DropdownMenuItem(text = { Text("Details") }, leadingIcon = { Icon(Icons.Default.Info, null) }, onClick = { onDismiss(); onDetails() })
+            DropdownMenuItem(text = { Text("Move to Trash", color = Color.Red) }, leadingIcon = { Icon(Icons.Default.Delete, null, tint = Color.Red) }, onClick = { onDismiss(); onTrashOrRestore() })
+        } else {
+            DropdownMenuItem(text = { Text("Restore") }, leadingIcon = { Icon(Icons.Default.RestoreFromTrash, null) }, onClick = { onDismiss(); onTrashOrRestore() })
+            DropdownMenuItem(text = { Text("Delete Forever", color = Color.Red) }, leadingIcon = { Icon(Icons.Default.DeleteForever, null, tint = Color.Red) }, onClick = { onDismiss(); onDeleteForever() })
+        }
     }
 }
 
@@ -1093,6 +1561,7 @@ fun AutoSyncScreen(
     tg: TelegramService,
     channelId: Long,
     appTitle: String,
+    syncProgress: SyncProgressState,
     onAppTitleChange: (String) -> Unit,
     onSwitchChannel: () -> Unit,
     onCheckUpdates: () -> Unit
@@ -1110,69 +1579,8 @@ fun AutoSyncScreen(
     var folders by remember { mutableStateOf(syncPrefs.getFolders()) }
     var lastStatus by remember { mutableStateOf(syncPrefs.lastSyncStatus) }
 
-    var currentChannelTitle by remember { mutableStateOf("Private Vault") }
-    var showRenameChannelDialog by remember { mutableStateOf(false) }
-    var channelNameInput by remember { mutableStateOf("") }
-    var showRenameAppDialog by remember { mutableStateOf(false) }
-    var appNameInput by remember { mutableStateOf(appTitle) }
-
-    LaunchedEffect(channelId) {
-        tg.getChannelTitle(channelId).onSuccess { currentChannelTitle = it }
-    }
-
-    if (showRenameChannelDialog) {
-        AlertDialog(
-            onDismissRequest = { showRenameChannelDialog = false },
-            title = { Text("Rename Telegram Channel", fontWeight = FontWeight.Bold) },
-            text = {
-                OutlinedTextField(
-                    value = channelNameInput,
-                    onValueChange = { channelNameInput = it },
-                    label = { Text("Channel Name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                Button(onClick = {
-                    val name = channelNameInput.trim()
-                    if (name.isBlank()) return@Button
-                    showRenameChannelDialog = false
-                    scope.launch {
-                        tg.renameChannel(channelId, name).onSuccess {
-                            currentChannelTitle = name
-                            Toast.makeText(context, "Channel renamed to $name", Toast.LENGTH_SHORT).show()
-                        }.onFailure {
-                            Toast.makeText(context, "Rename failed: ${it.message}", Toast.LENGTH_LONG).show()
-                        }
-                    }
-                }) { Text("Save") }
-            },
-            dismissButton = { TextButton(onClick = { showRenameChannelDialog = false }) { Text("Cancel") } }
-        )
-    }
-
-    if (showRenameAppDialog) {
-        AlertDialog(
-            onDismissRequest = { showRenameAppDialog = false },
-            title = { Text("Rename App Header", fontWeight = FontWeight.Bold) },
-            text = {
-                OutlinedTextField(
-                    value = appNameInput,
-                    onValueChange = { appNameInput = it },
-                    label = { Text("Display Name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                Button(onClick = {
-                    onAppTitleChange(appNameInput.trim())
-                    showRenameAppDialog = false
-                }) { Text("Save") }
-            },
-            dismissButton = { TextButton(onClick = { showRenameAppDialog = false }) { Text("Cancel") } }
-        )
+    LaunchedEffect(syncProgress.lastCompletedEpochMs) {
+        lastStatus = syncPrefs.lastSyncStatus
     }
 
     val folderPicker = rememberLauncherForActivityResult(
@@ -1371,21 +1779,33 @@ fun AutoSyncScreen(
         item {
             Card(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Sync Status", fontWeight = FontWeight.Bold)
-                    Text(lastStatus, style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                    Text("Last Sync Status", fontWeight = FontWeight.Bold)
+                    if (syncProgress.isSyncing) {
+                        Text(
+                            if (syncProgress.totalCount > 0)
+                                "Syncing ${syncProgress.currentFile} (${syncProgress.doneCount}/${syncProgress.totalCount} done • ${syncProgress.remainingCount} left)"
+                            else syncProgress.currentFile,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF2563EB),
+                            fontWeight = FontWeight.Medium
+                        )
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    } else {
+                        Text(lastStatus, style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(
                             onClick = {
                                 syncPrefs.triggerSyncNow(context)
-                                lastStatus = "Sync started in notification bar..."
-                                Toast.makeText(context, "Sync started — check notification bar", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Sync started — watch progress in My Drive", Toast.LENGTH_SHORT).show()
                             },
+                            enabled = !syncProgress.isSyncing,
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(10.dp)
                         ) {
                             Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Sync Now")
+                            Text(if (syncProgress.isSyncing) "Syncing..." else "Sync Now")
                         }
                         OutlinedButton(
                             onClick = { lastStatus = syncPrefs.lastSyncStatus },
@@ -1393,64 +1813,6 @@ fun AutoSyncScreen(
                         ) {
                             Text("Refresh")
                         }
-                    }
-                }
-            }
-        }
-
-        item {
-            Card(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Vault & App Settings", fontWeight = FontWeight.Bold)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Telegram Channel", fontWeight = FontWeight.Medium)
-                            Text(currentChannelTitle, style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OutlinedButton(onClick = {
-                                channelNameInput = currentChannelTitle
-                                showRenameChannelDialog = true
-                            }) { Text("Rename") }
-                            OutlinedButton(onClick = onSwitchChannel) { Text("Switch") }
-                        }
-                    }
-                    HorizontalDivider()
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("App Name", fontWeight = FontWeight.Medium)
-                            Text(appTitle, style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                        }
-                        OutlinedButton(onClick = {
-                            appNameInput = appTitle
-                            showRenameAppDialog = true
-                        }) { Text("Rename") }
-                    }
-                }
-            }
-        }
-
-        item {
-            Card(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.padding(16.dp).fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text("App Version", fontWeight = FontWeight.Bold)
-                        Text("v${BuildConfig.VERSION_NAME} (Code ${BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                    }
-                    OutlinedButton(onClick = onCheckUpdates, shape = RoundedCornerShape(10.dp)) {
-                        Text("Check Updates")
                     }
                 }
             }
