@@ -189,6 +189,7 @@ fun TeleDriveApp() {
     }
 
     LaunchedEffect(Unit) {
+        SyncPrefs(context).ensureScheduled(context)
         checkUpdates(showUpToDateToast = false)
     }
 
@@ -2533,6 +2534,10 @@ fun AutoSyncScreen(
                             color = if (totalPending > 0) Color(0xFF2563EB) else Color(0xFF059669)
                         )
                         Text(lastStatus, style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                        val schedLabel = remember(enabled, wifiOnly, chargingOnly, scheduleMode, dailyHour, dailyMinute, folders, refreshTick) {
+                            syncPrefs.getScheduledStateLabel(context)
+                        }
+                        Text(schedLabel, style = MaterialTheme.typography.labelSmall, color = Color.Gray)
                         if (wifiOnly || chargingOnly) {
                             val hints = buildList {
                                 if (wifiOnly) add("Wi-Fi Only is ON")

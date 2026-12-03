@@ -1,9 +1,9 @@
 {
-  "versionCode": 11,
-  "versionName": "2.1.3",
+  "versionCode": 12,
+  "versionName": "2.1.4",
   "apkUrl": "https://github.com/kmannnish/teledrive/releases/latest/download/TeleDrive.apk",
   "whatsNew": [
-    "Fixed Android 14/15 background ForegroundServiceStartNotAllowedException crash in Auto-Sync",
-    "Falls back cleanly to standard progress notifications when running in background"
+    "Added SyncBootReceiver & app-launch ensureScheduled so periodic Auto-Sync stays registered after updates/reboots",
+    "Added live WorkManager Schedule status indicator in Auto-Sync tab"
   ]
 }

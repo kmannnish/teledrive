@@ -167,6 +167,14 @@ class SyncPrefs(context: Context) {
     }
 
     fun applySchedule(context: Context) {
+        enqueuePeriodic(context, ExistingPeriodicWorkPolicy.UPDATE)
+    }
+
+    fun ensureScheduled(context: Context) {
+        enqueuePeriodic(context, ExistingPeriodicWorkPolicy.KEEP)
+    }
+
+    private fun enqueuePeriodic(context: Context, policy: ExistingPeriodicWorkPolicy) {
         val wm = WorkManager.getInstance(context)
         if (!autoSyncEnabled || getFolders().isEmpty()) {
             wm.cancelUniqueWork(PERIODIC_WORK_NAME)
@@ -193,9 +201,17 @@ class SyncPrefs(context: Context) {
 
         wm.enqueueUniquePeriodicWork(
             PERIODIC_WORK_NAME,
-            ExistingPeriodicWorkPolicy.UPDATE,
+            policy,
             req
         )
+    }
+
+    fun getScheduledStateLabel(context: Context): String {
+        return runCatching {
+            val infos = WorkManager.getInstance(context).getWorkInfosForUniqueWork(PERIODIC_WORK_NAME).get()
+            if (infos.isEmpty()) "Not scheduled"
+            else "Schedule: ${infos.first().state.name}"
+        }.getOrDefault("Schedule: Unknown")
     }
 
     fun triggerSyncNow(context: Context) {
