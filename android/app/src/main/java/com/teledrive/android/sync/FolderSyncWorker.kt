@@ -50,9 +50,12 @@ class FolderSyncWorker(
             return Result.failure()
         }
 
+        ensureNotificationChannel()
+        setForeground(createForegroundInfo("Starting TeleDrive sync...", 0, 0, indeterminate = true))
+
         val tg = TelegramService.getInstance(applicationContext)
         var waited = 0
-        while (tg.authState.value != TgAuthState.Ready && waited < 15) {
+        while (tg.authState.value != TgAuthState.Ready && waited < 25) {
             delay(1000)
             waited++
         }
@@ -61,8 +64,6 @@ class FolderSyncWorker(
             return Result.failure()
         }
 
-        ensureNotificationChannel()
-        setForeground(createForegroundInfo("Scanning folders...", 0, 0, indeterminate = true))
         SyncProgressBus.update(
             SyncProgressState(isSyncing = true, isManual = isManual, currentFile = "Scanning folders...", doneCount = 0, totalCount = 0)
         )

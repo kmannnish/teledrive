@@ -1,10 +1,9 @@
 {
-  "versionCode": 9,
-  "versionName": "2.1.1",
+  "versionCode": 10,
+  "versionName": "2.1.2",
   "apkUrl": "https://github.com/kmannnish/teledrive/releases/latest/download/TeleDrive.apk",
   "whatsNew": [
-    "Fixed 1-hour session expiry bug: automatic thread-safe token refresh on all Drive & Sync calls",
-    "Fixed Switch Telegram Vault button in Profile panel",
-    "Added Drive load error banner with Retry & Auto-Sync Wi-Fi/Charging constraint indicator"
+    "Fixed 15-minute background Auto-Sync (immediate foreground promotion + 0m initial delay)",
+    "Replaced ambiguous Wi-Fi/Data switch with clear Wi-Fi Only vs Wi-Fi + Data buttons"
   ]
 }

@@ -179,9 +179,9 @@ class SyncPrefs(context: Context) {
             .build()
 
         val (repeatMinutes, initialDelayMinutes) = when (scheduleMode) {
-            SyncScheduleMode.INTERVAL_15M -> 15L to 15L
-            SyncScheduleMode.INTERVAL_1H -> 60L to 60L
-            SyncScheduleMode.INTERVAL_6H -> 360L to 360L
+            SyncScheduleMode.INTERVAL_15M -> 15L to 0L
+            SyncScheduleMode.INTERVAL_1H -> 60L to 0L
+            SyncScheduleMode.INTERVAL_6H -> 360L to 0L
             SyncScheduleMode.DAILY_TIME -> 24L * 60L to computeDelayMinutes(dailyHour, dailyMinute)
         }
 

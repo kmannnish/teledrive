@@ -2329,23 +2329,32 @@ fun AutoSyncScreen(
             Card(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Network & Power Rules", fontWeight = FontWeight.Bold)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(if (wifiOnly) "Wi-Fi Only" else "Wi-Fi + Mobile Data", fontWeight = FontWeight.Medium)
-                            Text("Save mobile data or allow cellular uploads", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                        }
-                        Switch(
-                            checked = wifiOnly,
-                            onCheckedChange = {
-                                wifiOnly = it
-                                syncPrefs.wifiOnly = it
+                    Text("Upload Network", fontWeight = FontWeight.Medium)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                wifiOnly = true
+                                syncPrefs.wifiOnly = true
                                 syncPrefs.applySchedule(context)
-                            }
-                        )
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = if (wifiOnly) ButtonDefaults.outlinedButtonColors(containerColor = Color(0xFFDBEAFE), contentColor = Color(0xFF1D4ED8)) else ButtonDefaults.outlinedButtonColors()
+                        ) {
+                            Text("Wi-Fi Only", fontWeight = if (wifiOnly) FontWeight.Bold else FontWeight.Normal)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                wifiOnly = false
+                                syncPrefs.wifiOnly = false
+                                syncPrefs.applySchedule(context)
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = if (!wifiOnly) ButtonDefaults.outlinedButtonColors(containerColor = Color(0xFFDBEAFE), contentColor = Color(0xFF1D4ED8)) else ButtonDefaults.outlinedButtonColors()
+                        ) {
+                            Text("Wi-Fi + Data", fontWeight = if (!wifiOnly) FontWeight.Bold else FontWeight.Normal)
+                        }
                     }
                     HorizontalDivider()
                     Row(
