@@ -109,3 +109,61 @@ export async function sendWelcomeEmail(
     };
   }
 }
+
+export async function sendAdminOrderNotificationEmail(
+  smtp: SmtpConfig & { admin_notify_email?: string },
+  params: {
+    customerName: string;
+    customerEmail: string;
+    planName: string;
+    billingCycle: string;
+    amountInr: number;
+    paymentRef: string;
+    appUrl: string;
+  }
+): Promise<void> {
+  const toAdmin = smtp.admin_notify_email || smtp.smtp_user;
+  if (!smtp.smtp_user || !smtp.smtp_pass || !toAdmin) return;
+
+  const appName = process.env.NEXT_PUBLIC_APP_NAME || "TeleDrive";
+  const host = smtp.smtp_host || "smtp.gmail.com";
+  const port = Number(smtp.smtp_port) || 587;
+  const fromName = smtp.smtp_from_name || appName;
+
+  try {
+    const transporter = nodemailer.createTransport({
+      host,
+      port,
+      secure: port === 465,
+      auth: {
+        user: smtp.smtp_user,
+        pass: smtp.smtp_pass,
+      },
+    });
+
+    const adminUrl = `${params.appUrl.replace(/\/$/, "")}/admin`;
+    await transporter.sendMail({
+      from: `"${fromName}" <${smtp.smtp_user}>`,
+      to: toAdmin,
+      subject: `[New Order] ₹${params.amountInr} - ${params.customerName} (${params.planName})`,
+      html: `
+        <div style="font-family:'Segoe UI',Arial,sans-serif;padding:24px;background:#f8fafc;color:#0f172a;">
+          <div style="max-width:520px;margin:0 auto;background:#ffffff;border-radius:14px;border:1px solid #e2e8f0;padding:24px;">
+            <h2 style="margin:0 0 12px;color:#2563eb;">New Order Received!</h2>
+            <p style="margin:4px 0;"><strong>Customer:</strong> ${params.customerName} (${params.customerEmail})</p>
+            <p style="margin:4px 0;"><strong>Plan:</strong> ${params.planName} (${params.billingCycle})</p>
+            <p style="margin:4px 0;"><strong>Amount:</strong> ₹${params.amountInr}</p>
+            <p style="margin:4px 0;"><strong>UTR / Ref:</strong> <code>${params.paymentRef || "N/A"}</code></p>
+            <div style="margin-top:20px;">
+              <a href="${adminUrl}" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;padding:10px 20px;border-radius:8px;">
+                Review & Approve in Admin Panel →
+              </a>
+            </div>
+          </div>
+        </div>
+      `,
+    });
+  } catch {
+    // ignore admin email notification errors so customer order still succeeds
+  }
+}

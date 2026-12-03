@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
+import { sendWelcomeEmail } from "@/lib/mailer";
 
 async function requireAdmin(req: NextRequest) {
   const authHeader = req.headers.get("authorization");
@@ -120,6 +121,7 @@ export async function PATCH(req: NextRequest) {
     storage_quota_bytes,
     new_password,
     revoke_telegram,
+    resend_email,
   } = await req.json();
   if (!userId) {
     return NextResponse.json({ error: "userId required." }, { status: 400 });
@@ -129,12 +131,20 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ error: "Cannot suspend your own admin account." }, { status: 400 });
   }
 
-  if (typeof new_password === "string" && new_password.length > 0) {
-    if (new_password.length < 6) {
+  let effectivePassword = typeof new_password === "string" ? new_password.trim() : "";
+  if (resend_email && !effectivePassword) {
+    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$";
+    for (let i = 0; i < 12; i++) {
+      effectivePassword += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
+  }
+
+  if (effectivePassword) {
+    if (effectivePassword.length < 6) {
       return NextResponse.json({ error: "Password must be at least 6 characters." }, { status: 400 });
     }
     const { error: pwErr } = await auth.supabaseAdmin.auth.admin.updateUserById(userId, {
-      password: new_password,
+      password: effectivePassword,
     });
     if (pwErr) {
       return NextResponse.json({ error: pwErr.message }, { status: 400 });
@@ -161,7 +171,47 @@ export async function PATCH(req: NextRequest) {
     }
   }
 
-  return NextResponse.json({ success: true });
+  let emailStatus = "";
+  if (resend_email) {
+    const [{ data: userProfile }, { data: smtp }] = await Promise.all([
+      auth.supabaseAdmin
+        .from("profiles")
+        .select("email, expires_at, storage_quota_bytes")
+        .eq("id", userId)
+        .single(),
+      auth.supabaseAdmin
+        .from("app_settings")
+        .select("smtp_host, smtp_port, smtp_user, smtp_pass, smtp_from_name")
+        .eq("id", 1)
+        .maybeSingle(),
+    ]);
+
+    if (userProfile && smtp) {
+      const GB = 1024 * 1024 * 1024;
+      const quotaLabel =
+        userProfile.storage_quota_bytes != null
+          ? `${Math.round(userProfile.storage_quota_bytes / GB)} GB`
+          : "Unlimited";
+      const res = await sendWelcomeEmail(smtp, {
+        toEmail: userProfile.email,
+        customerName: userProfile.email.split("@")[0],
+        password: effectivePassword,
+        planName: "Cloud Drive Plan",
+        quotaLabel,
+        expiresAt:
+          userProfile.expires_at ||
+          new Date(Date.now() + 365 * 86400 * 1000).toISOString(),
+        appUrl: req.nextUrl.origin,
+      });
+      emailStatus = res.message;
+    }
+  }
+
+  return NextResponse.json({
+    success: true,
+    generatedPassword: resend_email ? effectivePassword : undefined,
+    emailStatus,
+  });
 }
 
 export async function DELETE(req: NextRequest) {

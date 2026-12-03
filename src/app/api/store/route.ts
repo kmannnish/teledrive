@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
 import { DEFAULT_PLANS } from "@/lib/plans";
+import { sendAdminOrderNotificationEmail } from "@/lib/mailer";
 
 export async function GET() {
   try {
@@ -110,6 +111,24 @@ export async function POST(req: NextRequest) {
 
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+
+    const { data: settingsRow } = await supabaseAdmin
+      .from("app_settings")
+      .select("smtp_host, smtp_port, smtp_user, smtp_pass, smtp_from_name, admin_notify_email")
+      .eq("id", 1)
+      .maybeSingle();
+
+    if (settingsRow) {
+      await sendAdminOrderNotificationEmail(settingsRow, {
+        customerName: customer_name.trim(),
+        customerEmail: customer_email.trim(),
+        planName: plan_name,
+        billingCycle: billing_cycle || "monthly",
+        amountInr: Number(amount_inr) || 0,
+        paymentRef: payment_ref?.trim() || razorpay_payment_id || "",
+        appUrl: req.nextUrl.origin,
+      });
     }
 
     return NextResponse.json({ order }, { status: 201 });

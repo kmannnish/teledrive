@@ -14,14 +14,17 @@ import {
   KeyRound,
   Loader2,
   Mail,
+  MessageSquare,
   PauseCircle,
   Pencil,
   PlayCircle,
   Plus,
   Search,
+  Send,
   Settings,
   Shield,
   ShoppingBag,
+  Star,
   Trash2,
   Unlink,
   Upload,
@@ -45,6 +48,16 @@ interface OrderItem {
   created_at: string;
 }
 
+interface FeedbackItem {
+  id: string;
+  name: string;
+  role: string;
+  rating: number;
+  message: string;
+  is_approved: boolean;
+  created_at: string;
+}
+
 interface PaymentSettings {
   enable_static_upi: boolean;
   upi_id: string;
@@ -60,6 +73,7 @@ interface PaymentSettings {
   smtp_user?: string;
   smtp_pass?: string;
   smtp_from_name?: string;
+  admin_notify_email?: string;
   plans_json?: PlanConfig[];
 }
 
@@ -114,9 +128,10 @@ export default function AdminPage() {
   const [deleteTarget, setDeleteTarget] = useState<UserProfile | null>(null);
   const [deletingUser, setDeletingUser] = useState(false);
 
-  // Tabs: users | orders | settings
-  const [activeTab, setActiveTab] = useState<"users" | "orders" | "settings">("users");
+  // Tabs: users | orders | feedback | settings
+  const [activeTab, setActiveTab] = useState<"users" | "orders" | "feedback" | "settings">("users");
   const [orders, setOrders] = useState<OrderItem[]>([]);
+  const [feedbacks, setFeedbacks] = useState<FeedbackItem[]>([]);
   const [paySettings, setPaySettings] = useState<PaymentSettings>({
     enable_static_upi: true,
     upi_id: "",
@@ -158,13 +173,18 @@ export default function AdminPage() {
   }, []);
 
   const fetchOrdersAndSettings = useCallback(async (accessToken: string) => {
-    const res = await fetch("/api/admin/orders", {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
-    if (res.ok) {
-      const data = await res.json();
+    const [ordRes, fbRes] = await Promise.all([
+      fetch("/api/admin/orders", { headers: { Authorization: `Bearer ${accessToken}` } }),
+      fetch("/api/admin/feedback", { headers: { Authorization: `Bearer ${accessToken}` } }),
+    ]);
+    if (ordRes.ok) {
+      const data = await ordRes.json();
       setOrders(data.orders || []);
       if (data.settings) setPaySettings(data.settings);
+    }
+    if (fbRes.ok) {
+      const fbData = await fbRes.json();
+      setFeedbacks(fbData.feedbacks || []);
     }
   }, []);
 
@@ -246,7 +266,7 @@ export default function AdminPage() {
     setEditPassword("");
   }
 
-  async function handleSaveEdit(e: React.FormEvent) {
+  async function handleSaveEdit(e: React.FormEvent, resendEmail = false) {
     e.preventDefault();
     if (!token || !editUser) return;
     setSavingEdit(true);
@@ -267,6 +287,7 @@ export default function AdminPage() {
       is_active: editIsActive,
       storage_quota_bytes: storageQuotaBytes,
       expires_at: expiresAt,
+      resend_email: resendEmail,
     };
 
     if (editPassword.trim()) {
@@ -289,13 +310,44 @@ export default function AdminPage() {
       return;
     }
 
-    if (editPassword.trim()) {
-      setCreatedCreds({ email: editUser.email, password: editPassword.trim() });
+    const finalPass = data.generatedPassword || editPassword.trim();
+    if (finalPass) {
+      setCreatedCreds({ email: editUser.email, password: finalPass });
     }
-    setNotice(`Updated ${editUser.email}`);
-    setTimeout(() => setNotice(""), 3000);
+    setNotice(
+      resendEmail
+        ? `Updated ${editUser.email} — ${data.emailStatus || "Email processed"}`
+        : `Updated ${editUser.email}`
+    );
+    setTimeout(() => setNotice(""), 4000);
     setEditUser(null);
     await fetchUsers(token);
+  }
+
+  async function toggleFeedbackApprove(fb: FeedbackItem) {
+    if (!token) return;
+    const res = await fetch("/api/admin/feedback", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ id: fb.id, is_approved: !fb.is_approved }),
+    });
+    if (res.ok) await fetchOrdersAndSettings(token);
+  }
+
+  async function deleteFeedback(id: string) {
+    if (!token) return;
+    const res = await fetch("/api/admin/feedback", {
+      method: "DELETE",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ id }),
+    });
+    if (res.ok) await fetchOrdersAndSettings(token);
   }
 
   async function handleRevokeTelegram(u: UserProfile) {
@@ -563,6 +615,17 @@ export default function AdminPage() {
             Orders ({orders.filter((o) => o.status === "pending").length} pending)
           </button>
           <button
+            onClick={() => setActiveTab("feedback")}
+            className={`px-4 py-2 rounded-xl text-sm font-medium inline-flex items-center gap-2 cursor-pointer ${
+              activeTab === "feedback"
+                ? "bg-blue-600 text-white"
+                : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300"
+            }`}
+          >
+            <MessageSquare className="w-4 h-4" />
+            Feedback ({feedbacks.length})
+          </button>
+          <button
             onClick={() => setActiveTab("settings")}
             className={`px-4 py-2 rounded-xl text-sm font-medium inline-flex items-center gap-2 cursor-pointer ${
               activeTab === "settings"
@@ -665,6 +728,63 @@ export default function AdminPage() {
                   )}
                 </tbody>
               </table>
+            </div>
+          </section>
+        )}
+
+        {activeTab === "feedback" && (
+          <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800">
+              <h2 className="text-base font-semibold">Customer Feedback ({feedbacks.length})</h2>
+            </div>
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              {feedbacks.length === 0 ? (
+                <p className="p-8 text-center text-xs text-slate-400">No feedback submitted yet.</p>
+              ) : (
+                feedbacks.map((fb) => (
+                  <div key={fb.id} className="p-5 flex items-start justify-between gap-4">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-sm">{fb.name}</span>
+                        <span className="text-xs text-slate-400">({fb.role})</span>
+                        <span className="inline-flex items-center gap-0.5 text-amber-400 text-xs">
+                          {Array.from({ length: fb.rating }).map((_, i) => (
+                            <Star key={i} className="w-3.5 h-3.5 fill-amber-400" />
+                          ))}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
+                            fb.is_approved
+                              ? "bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300"
+                              : "bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300"
+                          }`}
+                        >
+                          {fb.is_approved ? "Published" : "Pending"}
+                        </span>
+                      </div>
+                      <p className="text-sm text-slate-600 dark:text-slate-300">{fb.message}</p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        onClick={() => toggleFeedbackApprove(fb)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+                          fb.is_approved
+                            ? "border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                            : "bg-emerald-600 text-white hover:bg-emerald-700"
+                        }`}
+                      >
+                        {fb.is_approved ? "Hide" : "Approve"}
+                      </button>
+                      <button
+                        onClick={() => deleteFeedback(fb.id)}
+                        className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/60 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
           </section>
         )}
@@ -962,7 +1082,16 @@ export default function AdminPage() {
                       setPaySettings({ ...paySettings, smtp_pass: e.target.value })
                     }
                     placeholder="SMTP App Password"
-                    className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm sm:col-span-2"
+                    className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                  />
+                  <input
+                    type="email"
+                    value={paySettings.admin_notify_email || ""}
+                    onChange={(e) =>
+                      setPaySettings({ ...paySettings, admin_notify_email: e.target.value })
+                    }
+                    placeholder="Admin Alert Email (receives instant new-order alerts)"
+                    className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
                   />
                 </div>
               </div>
@@ -1322,22 +1451,33 @@ export default function AdminPage() {
                 </button>
               )}
 
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex justify-between items-center gap-2 pt-2 flex-wrap">
                 <button
                   type="button"
-                  onClick={() => setEditUser(null)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-medium cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
                   disabled={savingEdit}
-                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-sm font-medium text-white flex items-center gap-2 cursor-pointer"
+                  onClick={(e) => handleSaveEdit(e as unknown as React.FormEvent, true)}
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-xs font-medium text-white inline-flex items-center gap-1.5 cursor-pointer"
                 >
-                  {savingEdit && <Loader2 className="w-4 h-4 animate-spin" />}
-                  Save Changes
+                  <Send className="w-3.5 h-3.5" />
+                  Save & Resend Email
                 </button>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditUser(null)}
+                    className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-medium cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingEdit}
+                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-sm font-medium text-white flex items-center gap-2 cursor-pointer"
+                  >
+                    {savingEdit && <Loader2 className="w-4 h-4 animate-spin" />}
+                    Save Changes
+                  </button>
+                </div>
               </div>
             </form>
           </div>
