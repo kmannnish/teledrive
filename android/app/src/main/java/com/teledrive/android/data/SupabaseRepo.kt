@@ -267,8 +267,10 @@ class SupabaseRepo(context: Context) {
         return queryFolders("$parentFilter&is_trashed=eq.false&order=name.asc")
     }
 
-    suspend fun listStarredFolders(): Result<List<DriveFolder>> =
-        queryFolders("is_trashed=eq.false&is_starred=eq.true&order=name.asc")
+    suspend fun listStarredFolders(): Result<List<DriveFolder>> {
+        val ids = prefs.getStringSet("starred_folder_ids", emptySet()) ?: emptySet()
+        return listAllFolders().map { list -> list.filter { it.id in ids }.map { it.copy(isStarred = true) } }
+    }
 
     suspend fun listTrashedFolders(): Result<List<DriveFolder>> =
         queryFolders("is_trashed=eq.true&order=name.asc")
@@ -294,15 +296,17 @@ class SupabaseRepo(context: Context) {
 
     private fun parseFolders(raw: String): List<DriveFolder> {
         val arr = JSONArray(raw)
+        val localStarred = prefs.getStringSet("starred_folder_ids", emptySet()) ?: emptySet()
         return buildList {
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
+                val id = o.getString("id")
                 add(
                     DriveFolder(
-                        id = o.getString("id"),
+                        id = id,
                         parentId = if (o.isNull("parent_id")) null else o.optString("parent_id"),
                         name = o.getString("name"),
-                        isStarred = o.optBoolean("is_starred", false),
+                        isStarred = o.optBoolean("is_starred", false) || id in localStarred,
                         isTrashed = o.optBoolean("is_trashed", false),
                         createdAt = o.optString("created_at")
                     )
@@ -339,7 +343,6 @@ class SupabaseRepo(context: Context) {
                 put("name", name.trim())
                 if (parentId != null) put("parent_id", parentId) else put("parent_id", JSONObject.NULL)
                 put("is_trashed", false)
-                put("is_starred", false)
             }.toString().toRequestBody(jsonType)
 
             val req = authHeaders(
@@ -366,8 +369,12 @@ class SupabaseRepo(context: Context) {
             if (newParentId != null) put("parent_id", newParentId) else put("parent_id", JSONObject.NULL)
         })
 
-    suspend fun starFolder(folderId: String, starred: Boolean): Result<Unit> =
-        patchTable("folders", folderId, JSONObject().put("is_starred", starred))
+    suspend fun starFolder(folderId: String, starred: Boolean): Result<Unit> {
+        val set = (prefs.getStringSet("starred_folder_ids", emptySet()) ?: emptySet()).toMutableSet()
+        if (starred) set.add(folderId) else set.remove(folderId)
+        prefs.edit().putStringSet("starred_folder_ids", set).apply()
+        return Result.success(Unit)
+    }
 
     suspend fun trashFolder(folderId: String, trashed: Boolean = true): Result<Unit> =
         patchTable("folders", folderId, JSONObject().put("is_trashed", trashed))
@@ -383,8 +390,12 @@ class SupabaseRepo(context: Context) {
             if (newFolderId != null) put("folder_id", newFolderId) else put("folder_id", JSONObject.NULL)
         })
 
-    suspend fun starFile(fileId: String, starred: Boolean): Result<Unit> =
-        patchTable("files", fileId, JSONObject().put("is_starred", starred))
+    suspend fun starFile(fileId: String, starred: Boolean): Result<Unit> {
+        val set = (prefs.getStringSet("starred_file_ids", emptySet()) ?: emptySet()).toMutableSet()
+        if (starred) set.add(fileId) else set.remove(fileId)
+        prefs.edit().putStringSet("starred_file_ids", set).apply()
+        return Result.success(Unit)
+    }
 
     suspend fun trashFile(fileId: String, trashed: Boolean = true): Result<Unit> =
         patchTable("files", fileId, JSONObject().put("is_trashed", trashed))
@@ -430,8 +441,12 @@ class SupabaseRepo(context: Context) {
     suspend fun listRecentFiles(limit: Int = 50): Result<List<DriveFile>> =
         queryFiles("is_trashed=eq.false&order=created_at.desc&limit=$limit")
 
-    suspend fun listStarredFiles(): Result<List<DriveFile>> =
-        queryFiles("is_trashed=eq.false&is_starred=eq.true&order=created_at.desc")
+    suspend fun listStarredFiles(): Result<List<DriveFile>> {
+        val ids = prefs.getStringSet("starred_file_ids", emptySet()) ?: emptySet()
+        return queryFiles("is_trashed=eq.false&order=created_at.desc&limit=200").map { list ->
+            list.filter { it.id in ids }.map { it.copy(isStarred = true) }
+        }
+    }
 
     suspend fun listTrashedFiles(): Result<List<DriveFile>> =
         queryFiles("is_trashed=eq.true&order=created_at.desc")
@@ -469,9 +484,11 @@ class SupabaseRepo(context: Context) {
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) return@withContext Result.failure(Exception("Files error (${resp.code})"))
                 val arr = JSONArray(raw)
+                val localStarred = prefs.getStringSet("starred_file_ids", emptySet()) ?: emptySet()
                 val out = buildList {
                     for (i in 0 until arr.length()) {
                         val o = arr.getJSONObject(i)
+                        val id = o.getString("id")
                         val msgIdsArr = o.optJSONArray("telegram_message_ids")
                         val firstMsgId = if (msgIdsArr != null && msgIdsArr.length() > 0) {
                             msgIdsArr.optLong(0, 0L)
@@ -480,13 +497,13 @@ class SupabaseRepo(context: Context) {
                         }
                         add(
                             DriveFile(
-                                id = o.getString("id"),
+                                id = id,
                                 folderId = if (o.isNull("folder_id")) null else o.optString("folder_id"),
                                 name = o.getString("name"),
                                 sizeBytes = o.optLong("size_bytes", 0L),
                                 mimeType = o.optString("mime_type", "application/octet-stream"),
                                 telegramMsgId = firstMsgId,
-                                isStarred = o.optBoolean("is_starred", false),
+                                isStarred = o.optBoolean("is_starred", false) || id in localStarred,
                                 isTrashed = o.optBoolean("is_trashed", false),
                                 createdAt = o.optString("created_at")
                             )
@@ -523,7 +540,6 @@ class SupabaseRepo(context: Context) {
                 put("telegram_channel_id", channelIdStr)
                 put("telegram_message_ids", JSONArray(telegramMsgIds))
                 put("is_trashed", false)
-                put("is_starred", false)
             }.toString().toRequestBody(jsonType)
 
             val req = authHeaders(
