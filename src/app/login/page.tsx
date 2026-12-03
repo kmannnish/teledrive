@@ -13,6 +13,26 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  async function handleForgotPassword() {
+    setError("");
+    setNotice("");
+    if (!email.trim()) {
+      setError("Enter your email address above first, then click Forgot Password.");
+      return;
+    }
+    setLoading(true);
+    const { error: resetErr } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+      redirectTo: `${window.location.origin}/reset-password`,
+    });
+    setLoading(false);
+    if (resetErr) {
+      setError(resetErr.message);
+    } else {
+      setNotice("Password reset link sent! Check your email inbox.");
+    }
+  }
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -79,6 +99,12 @@ export default function LoginPage() {
           </p>
         </div>
 
+        {notice && (
+          <div className="mb-5 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm">
+            {notice}
+          </div>
+        )}
+
         {error && (
           <div className="mb-5 p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm flex items-start gap-2.5">
             <ShieldAlert className="w-4 h-4 mt-0.5 shrink-0" />
@@ -135,6 +161,17 @@ export default function LoginPage() {
               "Sign In"
             )}
           </button>
+
+          <div className="text-right">
+            <button
+              type="button"
+              onClick={handleForgotPassword}
+              disabled={loading}
+              className="text-xs text-blue-600 hover:underline cursor-pointer"
+            >
+              Forgot / Reset Password?
+            </button>
+          </div>
         </form>
 
         <div className="mt-6 pt-5 border-t border-slate-100 text-center">

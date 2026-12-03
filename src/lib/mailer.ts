@@ -87,7 +87,7 @@ export async function sendWelcomeEmail(
             </ol>
 
             <p style="margin-top:24px; font-size:12px; color:#64748b;">
-              Tip: Keep your Telegram account active and enable Two-Step Verification in Telegram for maximum security.
+              <strong>Security Tip:</strong> You can reset or change your password anytime using the <strong>Forgot Password?</strong> option on the login page (or by contacting the administrator). Also keep your Telegram account active and enable Two-Step Verification in Telegram.
             </p>
           </div>
         </div>
