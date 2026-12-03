@@ -79,16 +79,29 @@ class FolderSyncWorker(
             syncPrefs.saveFolders(updatedFolders)
         }
 
-        val pendingQueue = mutableListOf<Pair<SyncFolderMapping, DocumentFile>>()
-        for (mapping in updatedFolders) {
-            val tree = DocumentFile.fromTreeUri(applicationContext, Uri.parse(mapping.treeUri)) ?: continue
-            val children = tree.listFiles().filter { it.isFile && it.length() > 0L }
-            for (doc in children) {
-                val fileKey = "${doc.uri}|${doc.length()}|${doc.lastModified()}"
-                if (!syncPrefs.isSynced(fileKey)) {
-                    pendingQueue.add(mapping to doc)
+        val pendingQueue = mutableListOf<Pair<String?, DocumentFile>>()
+        suspend fun collectDir(dir: DocumentFile, remoteParentId: String?) {
+            for (child in dir.listFiles()) {
+                if (isStopped) return
+                if (child.isDirectory) {
+                    if (syncPrefs.syncSubfolders) {
+                        val subName = child.name ?: continue
+                        val subRemoteId = repo.findOrCreateFolder(subName, remoteParentId).getOrNull()?.id ?: remoteParentId
+                        collectDir(child, subRemoteId)
+                    }
+                } else if (child.isFile && child.length() > 0L) {
+                    val fileKey = "${child.uri}|${child.length()}|${child.lastModified()}"
+                    if (!syncPrefs.isSynced(fileKey)) {
+                        pendingQueue.add(remoteParentId to child)
+                    }
                 }
             }
+        }
+
+        for (mapping in updatedFolders) {
+            if (isStopped) break
+            val tree = DocumentFile.fromTreeUri(applicationContext, Uri.parse(mapping.treeUri)) ?: continue
+            collectDir(tree, mapping.remoteFolderId)
         }
 
         val totalFiles = pendingQueue.size
@@ -103,7 +116,8 @@ class FolderSyncWorker(
         var failedCount = 0
         var lastError: String? = null
 
-        pendingQueue.forEachIndexed { index, (mapping, doc) ->
+        pendingQueue.forEachIndexed { index, (targetFolderId, doc) ->
+            if (isStopped) return@forEachIndexed
             val name = doc.name ?: "file_${index + 1}"
             val size = doc.length()
             val mod = doc.lastModified()
@@ -137,8 +151,8 @@ class FolderSyncWorker(
                     tempFile.outputStream().use { output -> input.copyTo(output) }
                 }
 
-                val caption = if (mapping.remoteFolderId != null) {
-                    "folder:${mapping.remoteFolderId} | $name"
+                val caption = if (targetFolderId != null) {
+                    "folder:$targetFolderId | $name"
                 } else {
                     name
                 }
@@ -150,7 +164,7 @@ class FolderSyncWorker(
                         name = name,
                         sizeBytes = size,
                         mimeType = mime,
-                        folderId = mapping.remoteFolderId,
+                        folderId = targetFolderId,
                         channelIdStr = channelIdStr,
                         telegramMsgIds = listOf(serverMsgId)
                     )

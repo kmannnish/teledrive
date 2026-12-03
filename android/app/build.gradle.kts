@@ -120,6 +120,7 @@ dependencies {
     // Background scheduled folder sync (Wi-Fi/Data + Time constraints)
     implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("androidx.documentfile:documentfile:1.0.1")
+    implementation("androidx.biometric:biometric:1.1.0")
 
     // Networking & JSON for Supabase REST/Auth
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

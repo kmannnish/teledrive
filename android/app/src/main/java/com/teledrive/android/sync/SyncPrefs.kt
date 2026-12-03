@@ -64,6 +64,10 @@ class SyncPrefs(context: Context) {
         get() = prefs.getBoolean("charging_only", false)
         set(v) = prefs.edit().putBoolean("charging_only", v).apply()
 
+    var syncSubfolders: Boolean
+        get() = prefs.getBoolean("sync_subfolders", true)
+        set(v) = prefs.edit().putBoolean("sync_subfolders", v).apply()
+
     var scheduleMode: SyncScheduleMode
         get() = runCatching {
             SyncScheduleMode.valueOf(prefs.getString("schedule_mode", SyncScheduleMode.INTERVAL_1H.name)!!)
@@ -170,6 +174,16 @@ class SyncPrefs(context: Context) {
             ExistingWorkPolicy.KEEP,
             req
         )
+    }
+
+    fun cancelSync(context: Context) {
+        val wm = WorkManager.getInstance(context)
+        wm.cancelUniqueWork(ONETIME_WORK_NAME)
+        wm.cancelUniqueWork(PERIODIC_WORK_NAME)
+        SyncProgressBus.update(SyncProgressState(isSyncing = false, lastCompletedEpochMs = System.currentTimeMillis()))
+        if (autoSyncEnabled) {
+            applySchedule(context)
+        }
     }
 
     private fun computeDelayMinutes(hour: Int, minute: Int): Long {

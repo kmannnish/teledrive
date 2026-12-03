@@ -1,10 +1,13 @@
 {
-  "versionCode": 6,
-  "versionName": "1.4.0",
+  "versionCode": 7,
+  "versionName": "2.0.0",
   "apkUrl": "https://github.com/kmannnish/teledrive/releases/latest/download/TeleDrive.apk",
   "whatsNew": [
-    "Hierarchical folder tree in Move dialog (indented subfolders, prevents moving into self)",
-    "Long-press or tap Select icon for Multi-Select Mode",
-    "Bulk actions for selected files & folders: Download, Star, Move, Trash, Restore, Delete Forever"
+    "Clickable Breadcrumb path (My Drive › Folder › Subfolder) + Upload destination label",
+    "In-App Media Preview: Pinch-to-zoom Photos, Video/Audio player, Text/Code viewer",
+    "AES-256 Zero-Knowledge Vault Mode & Biometric / Fingerprint App Lock",
+    "Sort By (Name, Date, Size), Empty Trash + Telegram channel deletion",
+    "Subfolder Auto-Sync & Cancel buttons for active uploads/syncs",
+    "Removed REQUEST_INSTALL_PACKAGES to prevent Play Protect sideload warnings"
   ]
 }

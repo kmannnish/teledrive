@@ -85,6 +85,10 @@ class SupabaseRepo(context: Context) {
         get() = prefs.getString("app_display_name", "TeleDrive") ?: "TeleDrive"
         set(value) { prefs.edit().putString("app_display_name", value.ifBlank { "TeleDrive" }).apply() }
 
+    var biometricLockEnabled: Boolean
+        get() = prefs.getBoolean("biometric_lock_enabled", false)
+        set(value) { prefs.edit().putBoolean("biometric_lock_enabled", value).apply() }
+
     fun isSignedIn(): Boolean = !accessToken.isNullOrBlank() && !userId.isNullOrBlank()
 
     fun signOut() {

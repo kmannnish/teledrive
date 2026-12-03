@@ -168,6 +168,14 @@ class TelegramService private constructor(private val appContext: Context) {
         sendAwait(TdApi.SetChatTitle(chatId, newTitle.trim())).map { }
     }
 
+    suspend fun deleteMessages(rawChannelId: Long, serverMsgIds: List<Long>): Result<Unit> = withContext(Dispatchers.IO) {
+        if (serverMsgIds.isEmpty()) return@withContext Result.success(Unit)
+        val chatId = resolveChatId(rawChannelId).getOrElse { return@withContext Result.failure(it) }
+        val tdIds = serverMsgIds.filter { it > 0L }.map { toTdlibMessageId(it) }.toLongArray()
+        if (tdIds.isEmpty()) return@withContext Result.success(Unit)
+        sendAwait(TdApi.DeleteMessages(chatId, tdIds, true)).map { }
+    }
+
     suspend fun sendPhoneNumber(phone: String): Result<Unit> =
         sendAwait(TdApi.SetAuthenticationPhoneNumber(phone.trim(), null)).map { }
 

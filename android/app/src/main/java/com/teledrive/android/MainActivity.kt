@@ -9,11 +9,14 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.OpenableColumns
+import android.widget.MediaController
 import android.widget.Toast
-import androidx.activity.ComponentActivity
+import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -25,13 +28,16 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,17 +53,26 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
+import androidx.fragment.app.FragmentActivity
+import com.teledrive.android.crypto.CryptoVault
 import com.teledrive.android.data.DriveFile
 import com.teledrive.android.data.DriveFolder
 import com.teledrive.android.data.SupabaseRepo
@@ -79,7 +94,16 @@ import java.util.Locale
 
 enum class DriveSection { RECENT, STARRED, DRIVE, TRASH, AUTOSYNC }
 
-class MainActivity : ComponentActivity() {
+enum class SortOption(val label: String) {
+    NAME_ASC("Name (A → Z)"),
+    NAME_DESC("Name (Z → A)"),
+    DATE_DESC("Newest first"),
+    DATE_ASC("Oldest first"),
+    SIZE_DESC("Largest first"),
+    SIZE_ASC("Smallest first")
+}
+
+class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -118,8 +142,12 @@ fun TeleDriveApp() {
     var activeSection by remember { mutableStateOf(DriveSection.DRIVE) }
 
     var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
-    var downloadingUpdate by remember { mutableStateOf(false) }
-    var downloadProgress by remember { mutableIntStateOf(0) }
+    var biometricLockEnabled by remember { mutableStateOf(repo.biometricLockEnabled) }
+    var isUnlocked by remember { mutableStateOf(!repo.biometricLockEnabled) }
+    var vaultPassword by remember { mutableStateOf("") }
+    var showVaultDialog by remember { mutableStateOf(false) }
+    var vaultInput by remember { mutableStateOf("") }
+    var currentDrivePath by remember { mutableStateOf("My Drive") }
 
     var showProfileDialog by remember { mutableStateOf(false) }
     var currentChannelTitle by remember { mutableStateOf("Private Vault") }
@@ -173,7 +201,7 @@ fun TeleDriveApp() {
 
     availableUpdate?.let { update ->
         AlertDialog(
-            onDismissRequest = { if (!downloadingUpdate) availableUpdate = null },
+            onDismissRequest = { availableUpdate = null },
             title = { Text("Update Available: v${update.versionName}", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -186,44 +214,30 @@ fun TeleDriveApp() {
                     update.whatsNew.forEach { note ->
                         Text("• $note", style = MaterialTheme.typography.bodySmall)
                     }
-                    if (downloadingUpdate) {
-                        Spacer(Modifier.height(6.dp))
-                        LinearProgressIndicator(
-                            progress = { downloadProgress / 100f },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Text("Downloading update... $downloadProgress%", style = MaterialTheme.typography.bodySmall)
-                    }
                 }
             },
             confirmButton = {
-                Button(
-                    onClick = {
-                        downloadingUpdate = true
-                        downloadProgress = 0
-                        scope.launch {
-                            val res = UpdateChecker.downloadAndInstall(context, update.apkUrl) { pct ->
-                                downloadProgress = pct
-                            }
-                            downloadingUpdate = false
-                            if (res.isFailure) {
-                                Toast.makeText(context, "Update failed: ${res.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
-                            } else {
-                                availableUpdate = null
-                            }
-                        }
-                    },
-                    enabled = !downloadingUpdate
-                ) {
-                    Text(if (downloadingUpdate) "Downloading..." else "Update Now")
+                Button(onClick = {
+                    UpdateChecker.openDownloadInBrowser(context, update.apkUrl)
+                    availableUpdate = null
+                }) {
+                    Text("Download Update")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { availableUpdate = null }, enabled = !downloadingUpdate) {
+                TextButton(onClick = { availableUpdate = null }) {
                     Text("Later")
                 }
             }
         )
+    }
+
+    if (biometricLockEnabled && !isUnlocked) {
+        BiometricLockScreen(
+            appTitle = appTitle,
+            onUnlocked = { isUnlocked = true }
+        )
+        return
     }
 
     if (!signedIn) {
@@ -306,13 +320,55 @@ fun TeleDriveApp() {
         )
     }
 
+    if (showVaultDialog) {
+        AlertDialog(
+            onDismissRequest = { showVaultDialog = false },
+            title = { Text("AES-256 Zero-Knowledge Vault", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Files uploaded while Vault Mode is ON are encrypted on your device before reaching Telegram. Leave blank to turn OFF.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.Gray
+                    )
+                    OutlinedTextField(
+                        value = vaultInput,
+                        onValueChange = { vaultInput = it },
+                        label = { Text("Vault Password") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    vaultPassword = vaultInput
+                    showVaultDialog = false
+                    Toast.makeText(
+                        context,
+                        if (vaultPassword.isNotBlank()) "Vault Encryption ON" else "Vault Encryption OFF",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }) { Text("Apply") }
+            },
+            dismissButton = { TextButton(onClick = { showVaultDialog = false }) { Text("Cancel") } }
+        )
+    }
+
     if (showNewFabSheet) {
         ModalBottomSheet(onDismissRequest = { showNewFabSheet = false }) {
             Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp).padding(bottom = 24.dp)) {
                 Text("Create or Upload", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "Uploading to: $currentDrivePath",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFF2563EB)
+                )
                 Spacer(Modifier.height(12.dp))
                 ListItem(
                     headlineContent = { Text("Upload File(s)") },
+                    supportingContent = { Text("Saves into $currentDrivePath", style = MaterialTheme.typography.bodySmall, color = Color.Gray) },
                     leadingContent = { Icon(Icons.Default.UploadFile, null, tint = Color(0xFF2563EB)) },
                     modifier = Modifier.clickable {
                         showNewFabSheet = false
@@ -321,6 +377,7 @@ fun TeleDriveApp() {
                 )
                 ListItem(
                     headlineContent = { Text("New Folder") },
+                    supportingContent = { Text("Create inside $currentDrivePath", style = MaterialTheme.typography.bodySmall, color = Color.Gray) },
                     leadingContent = { Icon(Icons.Default.CreateNewFolder, null, tint = Color(0xFFF59E0B)) },
                     modifier = Modifier.clickable {
                         showNewFabSheet = false
@@ -550,6 +607,8 @@ fun TeleDriveApp() {
                         triggerUpload = triggerUploadFromFab,
                         triggerNewFolder = triggerNewFolderFromFab,
                         channelSyncTick = channelSyncTick,
+                        vaultPassword = vaultPassword,
+                        onPathChanged = { newPath -> currentDrivePath = newPath },
                         onStorageChanged = { refreshStorage() }
                     )
                 }
@@ -709,6 +768,32 @@ fun TeleDriveApp() {
                                     appNameInput = appTitle
                                     showRenameAppDialog = true
                                 }) { Text("Rename") }
+                            }
+                            HorizontalDivider()
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("AES-256 Vault Mode", style = MaterialTheme.typography.labelMedium, color = Color.Gray)
+                                    Text(if (vaultPassword.isNotBlank()) "Unlocked (ON)" else "OFF", fontWeight = FontWeight.Medium, color = if (vaultPassword.isNotBlank()) Color(0xFF059669) else Color.Gray)
+                                }
+                                TextButton(onClick = {
+                                    showProfileDialog = false
+                                    vaultInput = vaultPassword
+                                    showVaultDialog = true
+                                }) { Text(if (vaultPassword.isNotBlank()) "Change" else "Set Key") }
+                            }
+                            HorizontalDivider()
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Biometric App Lock", style = MaterialTheme.typography.labelMedium, color = Color.Gray)
+                                    Text("Fingerprint / Face unlock", style = MaterialTheme.typography.bodySmall)
+                                }
+                                Switch(
+                                    checked = biometricLockEnabled,
+                                    onCheckedChange = {
+                                        biometricLockEnabled = it
+                                        repo.biometricLockEnabled = it
+                                    }
+                                )
                             }
                             HorizontalDivider()
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -1058,6 +1143,8 @@ fun DriveScreen(
     triggerUpload: Int,
     triggerNewFolder: Int,
     channelSyncTick: Int,
+    vaultPassword: String,
+    onPathChanged: (String) -> Unit,
     onStorageChanged: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1065,19 +1152,29 @@ fun DriveScreen(
 
     var folderStack by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     val currentFolderId = if (section == DriveSection.DRIVE) folderStack.lastOrNull()?.first else null
-    val currentTitle = when (section) {
-        DriveSection.RECENT -> "Recent"
-        DriveSection.DRIVE -> folderStack.lastOrNull()?.second ?: "My Drive"
-        DriveSection.STARRED -> "Starred"
-        DriveSection.TRASH -> "Trash"
-        DriveSection.AUTOSYNC -> "Auto Sync"
+    val fullPathLabel = remember(section, folderStack) {
+        if (section == DriveSection.DRIVE) {
+            if (folderStack.isEmpty()) "My Drive" else "My Drive / " + folderStack.joinToString(" / ") { it.second }
+        } else {
+            when (section) {
+                DriveSection.RECENT -> "Recent"
+                DriveSection.STARRED -> "Starred"
+                DriveSection.TRASH -> "Trash"
+                else -> "My Drive"
+            }
+        }
     }
+    LaunchedEffect(fullPathLabel) { onPathChanged(fullPathLabel) }
 
     var folders by remember { mutableStateOf<List<DriveFolder>>(emptyList()) }
     var files by remember { mutableStateOf<List<DriveFile>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var uploading by remember { mutableStateOf(false) }
+    var uploadCancelled by remember { mutableStateOf(false) }
     var isGridView by remember { mutableStateOf(true) }
+    var sortOption by remember { mutableStateOf(SortOption.DATE_DESC) }
+    var showSortMenu by remember { mutableStateOf(false) }
+    var previewFile by remember { mutableStateOf<DriveFile?>(null) }
 
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
@@ -1142,28 +1239,43 @@ fun DriveScreen(
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         scope.launch {
             uploading = true
+            uploadCancelled = false
             var done = 0
             var failMsg: String? = null
             for (uri in uris) {
-                val name = queryFileName(context, uri) ?: "upload_${System.currentTimeMillis()}"
-                val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
-                val safeName = name.replace(Regex("[/\\\\]"), "_")
-                val tmp = File(context.cacheDir, "up_${System.currentTimeMillis()}_$safeName")
+                if (uploadCancelled) break
+                val origName = queryFileName(context, uri) ?: "upload_${System.currentTimeMillis()}"
+                val origMime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+                val safeName = origName.replace(Regex("[/\\\\]"), "_")
+                val rawTmp = File(context.cacheDir, "up_${System.currentTimeMillis()}_$safeName")
+                val encTmp = File(context.cacheDir, "up_enc_${System.currentTimeMillis()}_$safeName.enc")
                 try {
-                    context.contentResolver.openInputStream(uri)?.use { i -> tmp.outputStream().use { o -> i.copyTo(o) } }
-                    val size = tmp.length()
-                    val caption = if (currentFolderId != null) "folder:$currentFolderId | $name" else name
-                    val up = tg.uploadFile(channelId, tmp, caption).getOrThrow()
-                    repo.insertFileRecord(name, size, mime, currentFolderId, channelId.toString(), listOf(up.first)).getOrThrow()
+                    context.contentResolver.openInputStream(uri)?.use { i -> rawTmp.outputStream().use { o -> i.copyTo(o) } }
+                    val useVault = vaultPassword.isNotBlank()
+                    val fileToSend = if (useVault) {
+                        withContext(Dispatchers.IO) { CryptoVault.encryptFile(rawTmp, encTmp, vaultPassword) }
+                        encTmp
+                    } else rawTmp
+                    val finalName = if (useVault) "$origName.enc" else origName
+                    val finalMime = if (useVault) "application/octet-stream" else origMime
+                    val size = fileToSend.length()
+                    val caption = if (currentFolderId != null) "folder:$currentFolderId | $finalName" else finalName
+                    val up = tg.uploadFile(channelId, fileToSend, caption).getOrThrow()
+                    repo.insertFileRecord(finalName, size, finalMime, currentFolderId, channelId.toString(), listOf(up.first)).getOrThrow()
                     done++
                 } catch (e: Exception) {
                     failMsg = e.message
                 } finally {
-                    tmp.delete()
+                    rawTmp.delete()
+                    encTmp.delete()
                 }
             }
             uploading = false
-            val msg = if (failMsg != null && done == 0) "Upload failed: $failMsg" else "Uploaded $done file(s)"
+            val msg = when {
+                uploadCancelled -> "Upload cancelled ($done uploaded)"
+                failMsg != null && done == 0 -> "Upload failed: $failMsg"
+                else -> "Uploaded $done file(s)"
+            }
             Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
             reload()
         }
@@ -1339,24 +1451,60 @@ fun DriveScreen(
                     Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                     "TeleDrive"
                 ).apply { mkdirs() }
-                val dest = File(downloadsDir, file.name)
-                src.copyTo(dest, overwrite = true)
-                Toast.makeText(context, "Saved to Downloads/TeleDrive/${file.name}", Toast.LENGTH_LONG).show()
+                if (file.name.endsWith(".enc", ignoreCase = true) && vaultPassword.isNotBlank()) {
+                    val outName = file.name.removeSuffix(".enc")
+                    val dest = File(downloadsDir, outName)
+                    runCatching {
+                        withContext(Dispatchers.IO) { CryptoVault.decryptFile(src, dest, vaultPassword) }
+                        Toast.makeText(context, "Decrypted & saved to Downloads/TeleDrive/$outName", Toast.LENGTH_LONG).show()
+                    }.onFailure {
+                        Toast.makeText(context, "Decrypt failed: ${it.message}", Toast.LENGTH_LONG).show()
+                    }
+                } else {
+                    val dest = File(downloadsDir, file.name)
+                    src.copyTo(dest, overwrite = true)
+                    Toast.makeText(context, "Saved to Downloads/TeleDrive/${file.name}", Toast.LENGTH_LONG).show()
+                }
             }.onFailure {
                 Toast.makeText(context, "Download failed: ${it.message}", Toast.LENGTH_LONG).show()
             }
         }
     }
 
-    val filteredFolders = remember(folders, searchQuery) {
-        if (searchQuery.isBlank()) folders else folders.filter { it.name.contains(searchQuery.trim(), ignoreCase = true) }
+    previewFile?.let { target ->
+        InAppPreviewDialog(
+            file = target,
+            tg = tg,
+            channelId = channelId,
+            vaultPassword = vaultPassword,
+            onDownload = { downloadFile(target) },
+            onDismiss = { previewFile = null }
+        )
     }
-    val filteredFiles = remember(files, searchQuery) {
-        if (searchQuery.isBlank()) files else files.filter { it.name.contains(searchQuery.trim(), ignoreCase = true) }
+
+    val filteredFolders = remember(folders, searchQuery, sortOption) {
+        val base = if (searchQuery.isBlank()) folders else folders.filter { it.name.contains(searchQuery.trim(), ignoreCase = true) }
+        when (sortOption) {
+            SortOption.NAME_ASC -> base.sortedBy { it.name.lowercase() }
+            SortOption.NAME_DESC -> base.sortedByDescending { it.name.lowercase() }
+            SortOption.DATE_ASC -> base.sortedBy { it.createdAt }
+            else -> base.sortedByDescending { it.createdAt }
+        }
+    }
+    val filteredFiles = remember(files, searchQuery, sortOption) {
+        val base = if (searchQuery.isBlank()) files else files.filter { it.name.contains(searchQuery.trim(), ignoreCase = true) }
+        when (sortOption) {
+            SortOption.NAME_ASC -> base.sortedBy { it.name.lowercase() }
+            SortOption.NAME_DESC -> base.sortedByDescending { it.name.lowercase() }
+            SortOption.DATE_ASC -> base.sortedBy { it.createdAt }
+            SortOption.DATE_DESC -> base.sortedByDescending { it.createdAt }
+            SortOption.SIZE_DESC -> base.sortedByDescending { it.sizeBytes }
+            SortOption.SIZE_ASC -> base.sortedBy { it.sizeBytes }
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
-        // Live Sync Progress Banner inside My Drive Top Bar
+        // Live Sync Progress Banner inside My Drive Top Bar (with Cancel button)
         if (syncProgress.isSyncing) {
             Card(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFFEFF6FF)),
@@ -1364,17 +1512,29 @@ fun DriveScreen(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Text(
-                            if (syncProgress.totalCount > 0)
-                                "Syncing ${syncProgress.currentFile} • ${syncProgress.doneCount}/${syncProgress.totalCount} done (${syncProgress.remainingCount} left)"
-                            else syncProgress.currentFile,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Text(
+                                if (syncProgress.totalCount > 0)
+                                    "Syncing ${syncProgress.currentFile} • ${syncProgress.doneCount}/${syncProgress.totalCount} (${syncProgress.remainingCount} left)"
+                                else syncProgress.currentFile,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        TextButton(
+                            onClick = { SyncPrefs(context).cancelSync(context) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text("Cancel", color = Color(0xFFDC2626), style = MaterialTheme.typography.labelSmall)
+                        }
                     }
                     if (syncProgress.totalCount > 0) {
                         LinearProgressIndicator(
@@ -1389,7 +1549,16 @@ fun DriveScreen(
         }
 
         if (uploading) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                LinearProgressIndicator(modifier = Modifier.weight(1f))
+                TextButton(onClick = { uploadCancelled = true }) {
+                    Text("Cancel", color = Color(0xFFDC2626), style = MaterialTheme.typography.labelSmall)
+                }
+            }
         }
 
         Row(
@@ -1397,21 +1566,82 @@ fun DriveScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                if (section == DriveSection.DRIVE && folderStack.isNotEmpty()) {
-                    IconButton(onClick = { folderStack = folderStack.dropLast(1) }) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+            // Scrollable Clickable Breadcrumb Path
+            if (section == DriveSection.DRIVE) {
+                LazyRow(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    item {
+                        Text(
+                            "My Drive",
+                            fontWeight = if (folderStack.isEmpty()) FontWeight.Bold else FontWeight.Medium,
+                            color = if (folderStack.isEmpty()) Color(0xFF0F172A) else Color(0xFF2563EB),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { folderStack = emptyList() }
+                                .padding(horizontal = 4.dp, vertical = 6.dp)
+                        )
+                    }
+                    itemsIndexed(folderStack) { idx, (_, name) ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(" › ", color = Color.Gray, fontWeight = FontWeight.Bold)
+                            val isLast = idx == folderStack.lastIndex
+                            Text(
+                                name,
+                                fontWeight = if (isLast) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isLast) Color(0xFF0F172A) else Color(0xFF2563EB),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { folderStack = folderStack.take(idx + 1) }
+                                    .padding(horizontal = 4.dp, vertical = 6.dp)
+                            )
+                        }
                     }
                 }
+            } else {
                 Text(
-                    currentTitle,
+                    when (section) {
+                        DriveSection.RECENT -> "Recent"
+                        DriveSection.STARRED -> "Starred"
+                        DriveSection.TRASH -> "Trash"
+                        else -> "My Drive"
+                    },
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    modifier = Modifier.weight(1f)
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (section == DriveSection.TRASH && (filteredFolders.isNotEmpty() || filteredFiles.isNotEmpty())) {
+                    TextButton(onClick = {
+                        scope.launch {
+                            val msgIds = filteredFiles.map { it.telegramMsgId }.filter { it > 0L }
+                            if (msgIds.isNotEmpty()) tg.deleteMessages(channelId, msgIds)
+                            filteredFolders.forEach { repo.deleteForeverFolder(it.id) }
+                            filteredFiles.forEach { repo.deleteForeverFile(it.id) }
+                            Toast.makeText(context, "Trash emptied", Toast.LENGTH_SHORT).show()
+                            reload()
+                        }
+                    }) {
+                        Text("Empty", color = Color(0xFFDC2626), style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                Box {
+                    IconButton(onClick = { showSortMenu = true }) {
+                        Icon(Icons.Default.Sort, contentDescription = "Sort")
+                    }
+                    DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                        SortOption.entries.forEach { opt ->
+                            DropdownMenuItem(
+                                text = { Text(opt.label, fontWeight = if (sortOption == opt) FontWeight.Bold else FontWeight.Normal) },
+                                onClick = { sortOption = opt; showSortMenu = false }
+                            )
+                        }
+                    }
+                }
                 IconButton(onClick = {
                     if (isSelecting) clearSelection()
                     else {
@@ -1426,9 +1656,6 @@ fun DriveScreen(
                         if (isGridView) Icons.Default.ViewList else Icons.Default.GridView,
                         contentDescription = "Toggle View"
                     )
-                }
-                IconButton(onClick = { reload() }) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Refresh")
                 }
             }
         }
@@ -1534,8 +1761,10 @@ fun DriveScreen(
                                 onClick = {
                                     val fIds = selectedFolderIds.toList()
                                     val fiIds = selectedFileIds.toList()
+                                    val msgIds = files.filter { it.id in fiIds }.map { it.telegramMsgId }.filter { it > 0L }
                                     clearSelection()
                                     scope.launch {
+                                        if (msgIds.isNotEmpty()) tg.deleteMessages(channelId, msgIds)
                                         fIds.forEach { repo.deleteForeverFolder(it) }
                                         fiIds.forEach { repo.deleteForeverFile(it) }
                                         reload()
@@ -1652,7 +1881,7 @@ fun DriveScreen(
                             .combinedClickable(
                                 onClick = {
                                     if (isSelecting) toggleFileSelect(file.id)
-                                    else downloadFile(file)
+                                    else previewFile = file
                                 },
                                 onLongClick = { toggleFileSelect(file.id) }
                             ),
@@ -1702,7 +1931,10 @@ fun DriveScreen(
                                             scope.launch { repo.trashFile(file.id, section != DriveSection.TRASH).onSuccess { reload() } }
                                         },
                                         onDeleteForever = {
-                                            scope.launch { repo.deleteForeverFile(file.id).onSuccess { reload() } }
+                                            scope.launch {
+                                                if (file.telegramMsgId > 0L) tg.deleteMessages(channelId, listOf(file.telegramMsgId))
+                                                repo.deleteForeverFile(file.id).onSuccess { reload() }
+                                            }
                                         },
                                         onDetails = {
                                             detailsTarget = file.name to listOf(
@@ -1802,7 +2034,7 @@ fun DriveScreen(
                             .combinedClickable(
                                 onClick = {
                                     if (isSelecting) toggleFileSelect(file.id)
-                                    else downloadFile(file)
+                                    else previewFile = file
                                 },
                                 onLongClick = { toggleFileSelect(file.id) }
                             ),
@@ -1927,6 +2159,7 @@ fun AutoSyncScreen(
     var enabled by remember { mutableStateOf(syncPrefs.autoSyncEnabled) }
     var wifiOnly by remember { mutableStateOf(syncPrefs.wifiOnly) }
     var chargingOnly by remember { mutableStateOf(syncPrefs.chargingOnly) }
+    var syncSubfolders by remember { mutableStateOf(syncPrefs.syncSubfolders) }
     var scheduleMode by remember { mutableStateOf(syncPrefs.scheduleMode) }
     var dailyHour by remember { mutableIntStateOf(syncPrefs.dailyHour) }
     var dailyMinute by remember { mutableIntStateOf(syncPrefs.dailyMinute) }
@@ -2024,6 +2257,24 @@ fun AutoSyncScreen(
                                 chargingOnly = it
                                 syncPrefs.chargingOnly = it
                                 syncPrefs.applySchedule(context)
+                            }
+                        )
+                    }
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Sync Subfolders", fontWeight = FontWeight.Medium)
+                            Text("Preserve nested subfolders in TeleDrive", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                        }
+                        Switch(
+                            checked = syncSubfolders,
+                            onCheckedChange = {
+                                syncSubfolders = it
+                                syncPrefs.syncSubfolders = it
                             }
                         )
                     }
@@ -2161,11 +2412,242 @@ fun AutoSyncScreen(
                             Spacer(Modifier.width(6.dp))
                             Text(if (syncProgress.isSyncing) "Syncing..." else "Sync Now")
                         }
-                        OutlinedButton(
-                            onClick = { lastStatus = syncPrefs.lastSyncStatus },
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Refresh")
+                        if (syncProgress.isSyncing) {
+                            OutlinedButton(
+                                onClick = { syncPrefs.cancelSync(context) },
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Cancel", color = Color(0xFFDC2626))
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = { lastStatus = syncPrefs.lastSyncStatus },
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Refresh")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun BiometricLockScreen(appTitle: String, onUnlocked: () -> Unit) {
+    val context = LocalContext.current
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    fun promptAuth() {
+        val activity = context as? FragmentActivity ?: run { onUnlocked(); return }
+        val manager = BiometricManager.from(activity)
+        val canAuth = manager.canAuthenticate(
+            BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        )
+        if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
+            onUnlocked()
+            return
+        }
+        val prompt = BiometricPrompt(
+            activity,
+            ContextCompat.getMainExecutor(activity),
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    onUnlocked()
+                }
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    errorMsg = errString.toString()
+                }
+            }
+        )
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Unlock $appTitle")
+            .setSubtitle("Verify your fingerprint or device PIN to access your private drive")
+            .setAllowedAuthenticators(
+                BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            )
+            .build()
+        prompt.authenticate(info)
+    }
+
+    LaunchedEffect(Unit) { promptAuth() }
+
+    Surface(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(Icons.Default.Fingerprint, contentDescription = null, tint = Color(0xFF2563EB), modifier = Modifier.size(64.dp))
+            Spacer(Modifier.height(14.dp))
+            Text("$appTitle Locked", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            errorMsg?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+            Spacer(Modifier.height(18.dp))
+            Button(onClick = { promptAuth() }, shape = RoundedCornerShape(12.dp)) {
+                Text("Unlock Now")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun InAppPreviewDialog(
+    file: DriveFile,
+    tg: TelegramService,
+    channelId: Long,
+    vaultPassword: String,
+    onDownload: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var loading by remember { mutableStateOf(true) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var readyFile by remember { mutableStateOf<File?>(null) }
+    var imageBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    var textContent by remember { mutableStateOf<String?>(null) }
+
+    val displayName = remember(file.name) {
+        if (file.name.endsWith(".enc", ignoreCase = true)) file.name.removeSuffix(".enc") else file.name
+    }
+    val lower = displayName.lowercase()
+    val isImage = file.mimeType.startsWith("image/") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp") || lower.endsWith(".gif")
+    val isVideo = file.mimeType.startsWith("video/") || lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.endsWith(".webm")
+    val isAudio = file.mimeType.startsWith("audio/") || lower.endsWith(".mp3") || lower.endsWith(".wav") || lower.endsWith(".m4a")
+    val isText = file.mimeType.startsWith("text/") || lower.endsWith(".txt") || lower.endsWith(".json") || lower.endsWith(".md") || lower.endsWith(".csv") || lower.endsWith(".log") || lower.endsWith(".xml")
+
+    LaunchedEffect(file.id) {
+        loading = true
+        errorMsg = null
+        val dl = tg.downloadMessageFile(channelId, file.telegramMsgId)
+        dl.onSuccess { raw ->
+            try {
+                val usable = if (file.name.endsWith(".enc", ignoreCase = true)) {
+                    if (vaultPassword.isBlank()) throw IllegalStateException("Encrypted file — set Vault Password in Profile to preview.")
+                    val dec = File(context.cacheDir, "prev_${System.currentTimeMillis()}_$displayName")
+                    withContext(Dispatchers.IO) { CryptoVault.decryptFile(raw, dec, vaultPassword) }
+                    dec
+                } else raw
+
+                readyFile = usable
+                if (isImage) {
+                    imageBitmap = withContext(Dispatchers.IO) {
+                        BitmapFactory.decodeFile(usable.absolutePath)?.asImageBitmap()
+                    }
+                } else if (isText && usable.length() < 512_000L) {
+                    textContent = withContext(Dispatchers.IO) { usable.readText() }
+                }
+            } catch (e: Exception) {
+                errorMsg = e.message
+            }
+        }.onFailure {
+            errorMsg = it.message
+        }
+        loading = false
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = { Text(displayName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    navigationIcon = {
+                        IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Close") }
+                    },
+                    actions = {
+                        IconButton(onClick = onDownload) { Icon(Icons.Default.Download, contentDescription = "Download") }
+                    }
+                )
+            }
+        ) { pad ->
+            Box(
+                modifier = Modifier.padding(pad).fillMaxSize().background(Color(0xFF0F172A)),
+                contentAlignment = Alignment.Center
+            ) {
+                when {
+                    loading -> CircularProgressIndicator(color = Color.White)
+                    errorMsg != null -> Text(errorMsg!!, color = Color(0xFFFCA5A5), modifier = Modifier.padding(24.dp))
+                    isImage && imageBitmap != null -> {
+                        var scale by remember { mutableFloatStateOf(1f) }
+                        var offsetX by remember { mutableFloatStateOf(0f) }
+                        var offsetY by remember { mutableFloatStateOf(0f) }
+                        Image(
+                            bitmap = imageBitmap!!,
+                            contentDescription = displayName,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInput(Unit) {
+                                    detectTransformGestures { _, pan, zoom, _ ->
+                                        scale = (scale * zoom).coerceIn(1f, 5f)
+                                        if (scale > 1f) {
+                                            offsetX += pan.x
+                                            offsetY += pan.y
+                                        } else {
+                                            offsetX = 0f
+                                            offsetY = 0f
+                                        }
+                                    }
+                                }
+                                .graphicsLayer(
+                                    scaleX = scale,
+                                    scaleY = scale,
+                                    translationX = offsetX,
+                                    translationY = offsetY
+                                )
+                        )
+                    }
+                    (isVideo || isAudio) && readyFile != null -> {
+                        AndroidView(
+                            factory = { ctx ->
+                                VideoView(ctx).apply {
+                                    val ctrl = MediaController(ctx)
+                                    ctrl.setAnchorView(this)
+                                    setMediaController(ctrl)
+                                    setVideoPath(readyFile!!.absolutePath)
+                                    setOnPreparedListener { start() }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 240.dp, max = 480.dp)
+                        )
+                    }
+                    textContent != null -> {
+                        Surface(color = Color.White, modifier = Modifier.fillMaxSize()) {
+                            Text(
+                                textContent!!,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp,
+                                modifier = Modifier.verticalScroll(rememberScrollState()).padding(16.dp)
+                            )
+                        }
+                    }
+                    readyFile != null -> {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Icon(Icons.Default.InsertDriveFile, contentDescription = null, tint = Color.White, modifier = Modifier.size(56.dp))
+                            Text(displayName, color = Color.White, fontWeight = FontWeight.Bold)
+                            Text(formatBytes(file.sizeBytes), color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(onClick = {
+                                    runCatching {
+                                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", readyFile!!)
+                                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                                            setDataAndType(uri, file.mimeType)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(intent)
+                                    }.onFailure {
+                                        Toast.makeText(context, "No app found to open this file", Toast.LENGTH_SHORT).show()
+                                    }
+                                }) { Text("Open with App") }
+                                OutlinedButton(onClick = onDownload) { Text("Save", color = Color.White) }
+                            }
                         }
                     }
                 }
