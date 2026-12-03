@@ -1,128 +1,82 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import * as THREE from "three";
 
 interface InteractiveMeshCanvasProps {
   darkMode: boolean;
 }
 
 export default function InteractiveMeshCanvas({ darkMode }: InteractiveMeshCanvasProps) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+    const el = containerRef.current;
+    if (!el) return;
 
-    let animId = 0;
-    let width = (canvas.width = canvas.offsetWidth);
-    let height = (canvas.height = canvas.offsetHeight);
+    let effect: { destroy: () => void } | null = null;
+    let cancelled = false;
 
-    const mouse = { x: -9999, y: -9999 };
-    const NODE_COUNT = Math.min(85, Math.max(40, Math.floor((width * height) / 14000)));
-    const MAX_DIST = 145;
+    async function initVanta() {
+      try {
+        (window as unknown as Record<string, unknown>).THREE = THREE;
+        // @ts-expect-error vanta dist module has no TypeScript declarations
+        const mod = await import("vanta/dist/vanta.birds.min");
+        const winVanta = (window as unknown as { VANTA?: { BIRDS?: (opts: Record<string, unknown>) => { destroy: () => void } } }).VANTA;
+        const BIRDS = typeof mod.default === "function" ? mod.default : winVanta?.BIRDS;
+        if (cancelled || !el || typeof BIRDS !== "function") return;
 
-    const nodes = Array.from({ length: NODE_COUNT }, () => ({
-      x: Math.random() * width,
-      y: Math.random() * height,
-      vx: (Math.random() - 0.5) * 0.55,
-      vy: (Math.random() - 0.5) * 0.55,
-      r: Math.random() * 1.8 + 1.2,
-    }));
-
-    function onResize() {
-      if (!canvas) return;
-      width = canvas.width = canvas.offsetWidth;
-      height = canvas.height = canvas.offsetHeight;
-    }
-
-    function onMouseMove(e: MouseEvent) {
-      if (!canvas) return;
-      const rect = canvas.getBoundingClientRect();
-      mouse.x = e.clientX - rect.left;
-      mouse.y = e.clientY - rect.top;
-    }
-
-    function onMouseLeave() {
-      mouse.x = -9999;
-      mouse.y = -9999;
-    }
-
-    window.addEventListener("resize", onResize);
-    window.addEventListener("mousemove", onMouseMove);
-    window.addEventListener("mouseleave", onMouseLeave);
-
-    function draw() {
-      if (!ctx) return;
-      ctx.clearRect(0, 0, width, height);
-
-      const dotColor = darkMode ? "rgba(96, 165, 250, 0.85)" : "rgba(37, 99, 235, 0.7)";
-      const lineRgb = darkMode ? "96, 165, 250" : "59, 130, 246";
-      const mouseRgb = darkMode ? "129, 140, 248" : "79, 70, 229";
-
-      for (let i = 0; i < nodes.length; i++) {
-        const n = nodes[i];
-        n.x += n.vx;
-        n.y += n.vy;
-
-        if (n.x < 0 || n.x > width) n.vx *= -1;
-        if (n.y < 0 || n.y > height) n.vy *= -1;
-
-        // Subtle mouse attraction
-        const dxM = mouse.x - n.x;
-        const dyM = mouse.y - n.y;
-        const distM = Math.hypot(dxM, dyM);
-        if (distM < 190 && distM > 1) {
-          n.x += (dxM / distM) * 0.35;
-          n.y += (dyM / distM) * 0.35;
-
-          const alpha = (1 - distM / 190) * 0.45;
-          ctx.beginPath();
-          ctx.strokeStyle = `rgba(${mouseRgb}, ${alpha})`;
-          ctx.lineWidth = 1;
-          ctx.moveTo(n.x, n.y);
-          ctx.lineTo(mouse.x, mouse.y);
-          ctx.stroke();
-        }
-
-        for (let j = i + 1; j < nodes.length; j++) {
-          const m = nodes[j];
-          const dist = Math.hypot(n.x - m.x, n.y - m.y);
-          if (dist < MAX_DIST) {
-            const alpha = (1 - dist / MAX_DIST) * (darkMode ? 0.28 : 0.2);
-            ctx.beginPath();
-            ctx.strokeStyle = `rgba(${lineRgb}, ${alpha})`;
-            ctx.lineWidth = 0.9;
-            ctx.moveTo(n.x, n.y);
-            ctx.lineTo(m.x, m.y);
-            ctx.stroke();
-          }
-        }
-
-        ctx.beginPath();
-        ctx.fillStyle = dotColor;
-        ctx.arc(n.x, n.y, n.r, 0, Math.PI * 2);
-        ctx.fill();
+        effect = BIRDS({
+          el,
+          THREE,
+          mouseControls: true,
+          touchControls: true,
+          gyroControls: false,
+          minHeight: 200.0,
+          minWidth: 200.0,
+          scale: 1.0,
+          scaleMobile: 1.0,
+          backgroundAlpha: 0.0,
+          color1: 0x0088cc,
+          color2: 0x38bdf8,
+          colorMode: "lerpGradient",
+          birdSize: 1.15,
+          wingSpan: 26.0,
+          speedLimit: 5.0,
+          separation: 24.0,
+          alignment: 22.0,
+          cohesion: 24.0,
+          quantity: 5.0,
+        });
+      } catch (err) {
+        console.error("Vanta init error:", err);
       }
-
-      animId = requestAnimationFrame(draw);
     }
 
-    draw();
+    initVanta();
 
     return () => {
-      cancelAnimationFrame(animId);
-      window.removeEventListener("resize", onResize);
-      window.removeEventListener("mousemove", onMouseMove);
-      window.removeEventListener("mouseleave", onMouseLeave);
+      cancelled = true;
+      if (effect) {
+        try {
+          effect.destroy();
+        } catch {
+          // ignore cleanup errors
+        }
+      }
     };
   }, [darkMode]);
 
   return (
-    <canvas
-      ref={canvasRef}
+    <div
       className="absolute inset-0 w-full h-full pointer-events-none"
-    />
+      style={{
+        background: darkMode
+          ? "radial-gradient(ellipse at 50% 44%, #0f2a8c 0%, #060f33 48%, #020512 100%)"
+          : "radial-gradient(ellipse at 50% 44%, #dbeafe 0%, #eff6ff 52%, #f8fafc 100%)",
+      }}
+    >
+      <div ref={containerRef} className="w-full h-full opacity-70" />
+    </div>
   );
 }

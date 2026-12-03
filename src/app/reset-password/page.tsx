@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { Cloud, Loader2, Lock } from "lucide-react";
@@ -42,11 +43,18 @@ export default function ResetPasswordPage() {
     <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-white rounded-2xl shadow-lg border border-slate-200 p-8">
         <div className="flex flex-col items-center mb-6">
-          <div className="w-12 h-12 rounded-xl bg-blue-600 text-white flex items-center justify-center mb-3">
-            <Cloud className="w-6 h-6" />
-          </div>
-          <h1 className="text-xl font-bold text-slate-900">Set New Password</h1>
-          <p className="text-xs text-slate-500 mt-1">{APP_NAME} Account Recovery</p>
+          <Link
+            href="/"
+            className="flex flex-col items-center group cursor-pointer"
+          >
+            <div className="w-12 h-12 rounded-xl bg-blue-600 text-white flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
+              <Cloud className="w-6 h-6" />
+            </div>
+            <h1 className="text-xl font-bold text-slate-900">Set New Password</h1>
+            <p className="text-xs text-slate-500 mt-1 group-hover:text-blue-600 transition-colors">
+              {APP_NAME} Account Recovery
+            </p>
+          </Link>
         </div>
 
         {error && (

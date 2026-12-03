@@ -14,6 +14,7 @@ import {
   HardDrive,
   Loader2,
   Lock,
+  Menu,
   MessageSquarePlus,
   Moon,
   QrCode,
@@ -26,9 +27,45 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { ReactNode, useEffect, useRef, useState } from "react";
 import { DEFAULT_PLANS, PlanConfig } from "@/lib/plans";
 import InteractiveMeshCanvas from "@/components/InteractiveMeshCanvas";
+import VantaCloudsCanvas from "@/components/VantaCloudsCanvas";
+import VantaFogCanvas from "@/components/VantaFogCanvas";
+import VantaHaloCanvas from "@/components/VantaHaloCanvas";
+
+function Reveal({ children, delay = 0 }: { children: ReactNode; delay?: number }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const obs = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) {
+          setVisible(true);
+          obs.disconnect();
+        }
+      },
+      { threshold: 0.12 }
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
+
+  return (
+    <div
+      ref={ref}
+      style={{ transitionDelay: `${delay}ms` }}
+      className={`transition-all duration-700 ease-out ${
+        visible ? "opacity-100 translate-y-0" : "opacity-0 translate-y-8"
+      }`}
+    >
+      {children}
+    </div>
+  );
+}
 
 interface StoreSettings {
   enable_static_upi: boolean;
@@ -128,9 +165,12 @@ const WHY_CARDS = [
 
 export default function LandingPage() {
   const [darkMode, setDarkMode] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
+  const [cloudOffset, setCloudOffset] = useState({ x: 0, y: 0 });
   const [billingCycle, setBillingCycle] = useState<"monthly" | "annual">("monthly");
   const [activeSlide, setActiveSlide] = useState(0);
   const [whyIndex, setWhyIndex] = useState(0);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [storeSettings, setStoreSettings] = useState<StoreSettings>({
     enable_static_upi: true,
@@ -185,12 +225,28 @@ export default function LandingPage() {
       .catch(() => {});
   }, []);
 
-  // Smooth auto-advance slider
+  // Smooth auto-advance slider + Header scroll state + Cloud mouse parallax
   useEffect(() => {
     const timer = setInterval(() => {
       setActiveSlide((prev) => (prev + 1) % SLIDES.length);
     }, 5500);
-    return () => clearInterval(timer);
+
+    function onScroll() {
+      setScrolled(window.scrollY > 40);
+    }
+    function onMove(e: MouseEvent) {
+      const nx = (e.clientX / window.innerWidth - 0.5) * 40;
+      const ny = (e.clientY / window.innerHeight - 0.5) * 24;
+      setCloudOffset({ x: nx, y: ny });
+    }
+
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("mousemove", onMove, { passive: true });
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("mousemove", onMove);
+    };
   }, []);
 
   function toggleTheme() {
@@ -273,75 +329,124 @@ export default function LandingPage() {
       : DEFAULT_PLANS;
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-x-hidden">
-      {/* Ambient Background Glows */}
-      <div className="pointer-events-none fixed inset-0 overflow-hidden -z-0">
-        <div className="absolute -top-40 left-1/4 w-96 h-96 bg-blue-500/15 dark:bg-blue-500/10 rounded-full blur-3xl animate-pulse" />
-        <div className="absolute top-1/3 -right-24 w-80 h-80 bg-indigo-500/15 dark:bg-indigo-500/10 rounded-full blur-3xl" />
-      </div>
-
-      {/* Navbar */}
-      <header className="sticky top-0 z-30 bg-white/80 dark:bg-slate-900/80 backdrop-blur-lg border-b border-slate-200 dark:border-slate-800">
-        <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-md shadow-blue-600/20">
-              <Cloud className="w-5 h-5" />
+    <div className="min-h-screen bg-slate-50 dark:bg-[#020512] text-slate-900 dark:text-slate-100 overflow-x-hidden relative">
+      {/* Header: Transparent initially, transitions to solid/frosted on scroll */}
+      <header
+        className={`fixed top-0 left-0 right-0 z-30 transition-all duration-300 ${
+          scrolled || mobileMenuOpen
+            ? "bg-white/65 dark:bg-slate-900/65 backdrop-blur-xl border-b border-slate-200/80 dark:border-white/10 shadow-lg"
+            : "bg-transparent border-b border-transparent"
+        }`}
+      >
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 sm:h-20 flex items-center justify-between gap-2">
+          <a
+            href="#"
+            onClick={(e) => {
+              e.preventDefault();
+              setMobileMenuOpen(false);
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            }}
+            className="flex items-center gap-2 sm:gap-2.5 cursor-pointer hover:opacity-90 transition-opacity shrink-0"
+          >
+            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-md shadow-blue-600/20">
+              <Cloud className="w-4 h-4 sm:w-5 sm:h-5" />
             </div>
-            <span className="font-bold text-lg tracking-tight">{APP_NAME}</span>
-          </div>
+            <span className="font-bold text-base sm:text-lg tracking-tight">{APP_NAME}</span>
+          </a>
 
-          <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600 dark:text-slate-300">
-            <a href="#showcase" className="hover:text-blue-600 dark:hover:text-blue-400 transition">
+          <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600 dark:text-slate-200/90">
+            <a href="#showcase" className="hover:text-blue-600 dark:hover:text-white transition">
               How It Works
             </a>
-            <a href="#why-us" className="hover:text-blue-600 dark:hover:text-blue-400 transition">
+            <a href="#why-us" className="hover:text-blue-600 dark:hover:text-white transition">
               Why {APP_NAME}
             </a>
-            <a href="#plans" className="hover:text-blue-600 dark:hover:text-blue-400 transition">
+            <a href="#plans" className="hover:text-blue-600 dark:hover:text-white transition">
               Plan
             </a>
-            <a href="#feedback" className="hover:text-blue-600 dark:hover:text-blue-400 transition">
+            <a href="#feedback" className="hover:text-blue-600 dark:hover:text-white transition">
               Reviews
             </a>
           </nav>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3">
             <button
               onClick={toggleTheme}
               title="Toggle theme"
-              className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer transition"
+              className="p-2 rounded-xl border border-slate-200/80 dark:border-white/15 bg-white/60 dark:bg-white/5 backdrop-blur-md hover:bg-white dark:hover:bg-white/10 text-slate-600 dark:text-slate-200 cursor-pointer transition"
             >
               {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
             <Link
               href="/login"
-              className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium inline-flex items-center gap-1.5 shadow-sm transition"
+              className="px-3.5 py-2 sm:px-4 rounded-full bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-medium inline-flex items-center gap-1.5 shadow-lg shadow-blue-600/25 transition whitespace-nowrap"
             >
               Sign In
-              <ArrowRight className="w-4 h-4" />
+              <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </Link>
+            <button
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              aria-label="Toggle navigation menu"
+              className="md:hidden p-2 rounded-xl border border-slate-200/80 dark:border-white/15 bg-white/60 dark:bg-white/5 backdrop-blur-md text-slate-700 dark:text-slate-200 cursor-pointer"
+            >
+              {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+            </button>
           </div>
         </div>
+
+        {/* Mobile Dropdown Navigation */}
+        {mobileMenuOpen && (
+          <nav className="md:hidden px-4 pb-4 pt-2 border-t border-slate-200/70 dark:border-white/10 flex flex-col gap-1 text-sm font-medium text-slate-700 dark:text-slate-200">
+            <a
+              href="#showcase"
+              onClick={() => setMobileMenuOpen(false)}
+              className="px-3 py-2.5 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 transition"
+            >
+              How It Works
+            </a>
+            <a
+              href="#why-us"
+              onClick={() => setMobileMenuOpen(false)}
+              className="px-3 py-2.5 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 transition"
+            >
+              Why {APP_NAME}
+            </a>
+            <a
+              href="#plans"
+              onClick={() => setMobileMenuOpen(false)}
+              className="px-3 py-2.5 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 transition"
+            >
+              Plan
+            </a>
+            <a
+              href="#feedback"
+              onClick={() => setMobileMenuOpen(false)}
+              className="px-3 py-2.5 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 transition"
+            >
+              Reviews
+            </a>
+          </nav>
+        )}
       </header>
 
-      {/* Full-Bleed Interactive Vanta-Style Hero Section */}
-      <section className="relative min-h-[82vh] flex items-center justify-center overflow-hidden border-b border-slate-200/70 dark:border-slate-800/70">
+      {/* Full-Bleed Minimal Hero Section with Vanta 3D Birds */}
+      <section className="relative min-h-screen pt-16 sm:pt-20 flex items-center justify-center overflow-hidden">
         <InteractiveMeshCanvas darkMode={darkMode} />
 
-        <div className="relative z-10 max-w-5xl mx-auto px-6 py-20 text-center">
-          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/70 dark:bg-slate-900/70 backdrop-blur-md border border-slate-200/80 dark:border-slate-700/80 text-blue-600 dark:text-blue-400 text-xs font-semibold mb-6 shadow-sm">
-            <Sparkles className="w-3.5 h-3.5" />
-            {SLIDES[activeSlide].step} • {SLIDES[activeSlide].badge}
+        <div className="relative z-10 max-w-5xl mx-auto px-4 sm:px-6 py-12 pb-20 sm:py-20 text-center">
+          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/70 dark:bg-slate-900/70 backdrop-blur-md border border-slate-200/80 dark:border-slate-700/80 text-blue-600 dark:text-blue-400 text-[11px] sm:text-xs font-semibold mb-5 sm:mb-6 shadow-sm">
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            <span>{SLIDES[activeSlide].step} • {SLIDES[activeSlide].badge}</span>
           </div>
 
-          <h1 className="text-4xl sm:text-6xl font-extrabold tracking-tight max-w-4xl mx-auto leading-[1.1]">
+          <h1 className="text-3xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight max-w-4xl mx-auto leading-[1.12]">
             Turn Your Private Telegram Into an{" "}
             <span className="bg-gradient-to-r from-blue-600 via-indigo-500 to-cyan-500 bg-clip-text text-transparent">
               Unlimited Cloud Drive
             </span>
           </h1>
 
-          <p className="mt-5 text-base sm:text-lg text-slate-600 dark:text-slate-300 max-w-2xl mx-auto leading-relaxed">
+          <p className="mt-4 sm:mt-5 text-sm sm:text-lg text-slate-600 dark:text-slate-300 max-w-2xl mx-auto leading-relaxed">
             {SLIDES[activeSlide].desc}
           </p>
 
@@ -379,17 +484,25 @@ export default function LandingPage() {
         </div>
       </section>
 
-      {/* Interactive Walkthrough & Feature Slider */}
-      <section id="showcase" className="relative z-10 max-w-6xl mx-auto px-6 py-16">
-        <div className="text-center mb-10">
-          <h2 className="text-2xl sm:text-3xl font-bold">See How {APP_NAME} Works</h2>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-2">
-            Swipe through the 4-step workflow and interactive workspace preview.
-          </p>
-        </div>
+      {/* Middle Sections (Between Birds & Clouds): Official Vanta.js Colorful Fog */}
+      <div className="relative overflow-hidden">
+        <VantaFogCanvas darkMode={darkMode} />
 
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 sm:p-10 shadow-xl overflow-hidden">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 items-center">
+        {/* Section 2: Interactive Walkthrough & Feature Slider */}
+        <section id="showcase" className="relative z-10 py-14 sm:py-20">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6">
+          <Reveal>
+          <div className="text-center mb-8 sm:mb-10">
+            <h2 className="text-2xl sm:text-4xl font-bold tracking-tight">
+              See How {APP_NAME} Works
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-2">
+              Swipe through the 4-step workflow and interactive workspace preview.
+            </p>
+          </div>
+
+          <div className="bg-white/75 dark:bg-slate-900/75 backdrop-blur-xl border border-slate-200/80 dark:border-slate-800/80 rounded-2xl sm:rounded-3xl p-4 sm:p-8 lg:p-10 shadow-xl overflow-hidden">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 sm:gap-8 items-center">
             {/* Left Slide Description */}
             <div className="space-y-4 transition-all duration-300">
               <span className="inline-block px-3 py-1 rounded-full bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 text-xs font-semibold">
@@ -437,22 +550,22 @@ export default function LandingPage() {
             </div>
 
             {/* Right Visual Mockup Card */}
-            <div className="bg-gradient-to-br from-slate-900 to-slate-800 text-white rounded-2xl p-6 border border-slate-700 shadow-2xl space-y-5">
-              <div className="flex items-center justify-between border-b border-white/10 pb-3">
-                <div className="flex items-center gap-2">
-                  <span className="w-2.5 h-2.5 rounded-full bg-red-400" />
-                  <span className="w-2.5 h-2.5 rounded-full bg-amber-400" />
-                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
-                  <span className="ml-2 text-xs font-medium text-slate-300">
+            <div className="bg-gradient-to-br from-slate-900 to-slate-800 text-white rounded-2xl p-4 sm:p-6 border border-slate-700 shadow-2xl space-y-4 sm:space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-2.5 h-2.5 rounded-full bg-red-400 shrink-0" />
+                  <span className="w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0" />
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0" />
+                  <span className="ml-1 sm:ml-2 text-xs font-medium text-slate-300 truncate">
                     {SLIDES[activeSlide].mockupTitle}
                   </span>
                 </div>
-                <span className="px-2.5 py-0.5 rounded-full bg-blue-500/20 text-blue-300 text-[11px] font-semibold">
+                <span className="px-2.5 py-0.5 rounded-full bg-blue-500/20 text-blue-300 text-[11px] font-semibold shrink-0">
                   {SLIDES[activeSlide].badge}
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
                 <div className="p-3 rounded-xl bg-white/5 border border-white/10 flex items-center gap-2.5">
                   <Folder className="w-5 h-5 text-amber-400 fill-amber-400/20" />
                   <span className="text-xs font-medium truncate">Projects 2026</span>
@@ -477,10 +590,13 @@ export default function LandingPage() {
             </div>
           </div>
         </div>
+        </Reveal>
+        </div>
       </section>
 
       {/* Smooth "Why Choose Us" Interactive Slider */}
-      <section id="why-us" className="relative z-10 max-w-6xl mx-auto px-6 py-16">
+      <section id="why-us" className="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 py-14 sm:py-20">
+        <Reveal delay={100}>
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
           <div>
             <div className="flex items-center gap-2 text-blue-600 dark:text-blue-400 text-xs font-semibold uppercase tracking-wider mb-1">
@@ -509,7 +625,7 @@ export default function LandingPage() {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
           {WHY_CARDS.map((card, idx) => {
             const Icon = card.icon;
             const active = idx === whyIndex;
@@ -517,10 +633,11 @@ export default function LandingPage() {
               <div
                 key={card.title}
                 onMouseEnter={() => setWhyIndex(idx)}
-                className={`rounded-2xl p-6 border transition-all duration-300 cursor-default ${
+                onClick={() => setWhyIndex(idx)}
+                className={`rounded-2xl p-5 sm:p-6 border backdrop-blur-xl transition-all duration-300 cursor-pointer sm:cursor-default ${
                   active
-                    ? "bg-blue-600 text-white border-blue-500 shadow-xl shadow-blue-600/20 -translate-y-1"
-                    : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:-translate-y-1"
+                    ? "bg-blue-600/75 dark:bg-blue-600/70 text-white border-blue-400/50 shadow-xl shadow-blue-600/25 -translate-y-1"
+                    : "bg-white/65 dark:bg-slate-900/65 border-slate-200/80 dark:border-white/10 shadow-lg hover:-translate-y-1"
                 }`}
               >
                 <div
@@ -544,10 +661,17 @@ export default function LandingPage() {
             );
           })}
         </div>
+        </Reveal>
       </section>
+      </div>
+
+      {/* Bottom Sections (From Simple Unlimited Access Plans onwards): Official Vanta.js 3D Clouds */}
+      <div className="relative overflow-hidden">
+        <VantaCloudsCanvas darkMode={darkMode} />
 
       {/* Single Unlimited Plan (or Admin-configured Plans) */}
-      <section id="plans" className="relative z-10 max-w-5xl mx-auto px-6 py-16">
+      <section id="plans" className="relative z-10 max-w-5xl mx-auto px-4 sm:px-6 py-14 sm:py-20">
+        <Reveal delay={100}>
         <div className="text-center mb-10">
           <h2 className="text-2xl sm:text-3xl font-bold">Simple Unlimited Access</h2>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-2">
@@ -579,12 +703,12 @@ export default function LandingPage() {
         </div>
 
         <div
-          className={`grid gap-6 ${
+          className={`grid gap-5 sm:gap-6 ${
             plans.length === 1
               ? "grid-cols-1 max-w-md mx-auto"
               : plans.length === 2
                 ? "grid-cols-1 md:grid-cols-2 max-w-3xl mx-auto"
-                : "grid-cols-1 md:grid-cols-3"
+                : "grid-cols-1 md:grid-cols-2 lg:grid-cols-3"
           }`}
         >
           {plans.map((plan) => {
@@ -592,10 +716,10 @@ export default function LandingPage() {
             return (
               <div
                 key={plan.id || plan.name}
-                className={`rounded-3xl p-8 border flex flex-col justify-between transition hover:-translate-y-1 ${
+                className={`rounded-3xl p-6 sm:p-8 border backdrop-blur-xl flex flex-col justify-between transition hover:-translate-y-1 ${
                   plan.highlight
-                    ? "bg-gradient-to-br from-blue-600 to-indigo-700 text-white border-blue-500 shadow-2xl shadow-blue-600/25"
-                    : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 shadow-sm"
+                    ? "bg-gradient-to-br from-blue-600/75 to-indigo-700/75 text-white border-white/25 shadow-2xl shadow-blue-600/25"
+                    : "bg-white/65 dark:bg-slate-900/65 border-slate-200/80 dark:border-white/10 shadow-xl"
                 }`}
               >
                 <div>
@@ -674,14 +798,19 @@ export default function LandingPage() {
             );
           })}
         </div>
+        </Reveal>
       </section>
+      </div>
 
-      {/* Customer Feedback Section */}
-      <section id="feedback" className="relative z-10 max-w-6xl mx-auto px-6 py-16">
+      {/* 4th Unique Section (User Feedback): Official Vanta.js Cosmic Halo */}
+      <section id="feedback" className="relative overflow-hidden py-16 pb-24 sm:py-24 text-white">
+        <VantaHaloCanvas darkMode={darkMode} />
+        <div className="relative z-10 max-w-6xl mx-auto px-4 sm:px-6">
+        <Reveal delay={100}>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
           <div>
-            <h2 className="text-2xl sm:text-3xl font-bold">User Feedback</h2>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+            <h2 className="text-2xl sm:text-3xl font-bold text-white">User Feedback</h2>
+            <p className="text-sm text-slate-300 mt-1">
               What creators and users say about {APP_NAME}.
             </p>
           </div>
@@ -690,40 +819,42 @@ export default function LandingPage() {
               setFbSuccess(false);
               setShowFeedbackModal(true);
             }}
-            className="px-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
+            className="w-full sm:w-auto justify-center px-4 py-2.5 rounded-xl bg-white/10 backdrop-blur-md border border-white/20 hover:bg-white/20 text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer transition"
           >
-            <MessageSquarePlus className="w-4 h-4 text-blue-600" />
+            <MessageSquarePlus className="w-4 h-4 text-blue-400" />
             Leave Feedback
           </button>
         </div>
 
         {feedbacks.length === 0 ? (
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+          <div className="bg-white/10 backdrop-blur-md border border-white/15 rounded-2xl p-6 sm:p-8 text-center text-sm text-slate-200">
             Be the first to share your experience with {APP_NAME}!
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
             {feedbacks.map((fb) => (
               <div
                 key={fb.id}
-                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-3"
+                className="bg-white/10 backdrop-blur-md border border-white/15 rounded-2xl p-6 shadow-xl space-y-3"
               >
                 <div className="flex items-center gap-0.5 text-amber-400">
                   {Array.from({ length: fb.rating }).map((_, i) => (
                     <Star key={i} className="w-4 h-4 fill-amber-400" />
                   ))}
                 </div>
-                <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+                <p className="text-sm text-slate-100 leading-relaxed">
                   &ldquo;{fb.message}&rdquo;
                 </p>
-                <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-                  <p className="text-xs font-semibold">{fb.name}</p>
-                  <p className="text-[11px] text-slate-400">{fb.role}</p>
+                <div className="pt-2 border-t border-white/10">
+                  <p className="text-xs font-semibold text-white">{fb.name}</p>
+                  <p className="text-[11px] text-slate-300">{fb.role}</p>
                 </div>
               </div>
             ))}
           </div>
         )}
+        </Reveal>
+        </div>
       </section>
 
       {/* Checkout Modal */}
@@ -941,21 +1072,25 @@ export default function LandingPage() {
         </div>
       )}
 
-      {/* Footer with Developer Portfolio */}
-      <footer className="relative z-10 border-t border-slate-200 dark:border-slate-800 py-8 px-6 text-center text-xs text-slate-500 dark:text-slate-400 space-y-1.5">
-        <p>© {new Date().getFullYear()} {APP_NAME} — Private Telegram Cloud Storage Workspace.</p>
-        <p>
-          Built by{" "}
-          <a
-            href="https://mannnish-kappa.vercel.app/"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="font-semibold text-blue-600 dark:text-blue-400 hover:underline"
-          >
-            Manish Kumawat
-          </a>
-        </p>
-      </footer>
+      {/* Fixed Bottom-Left Portfolio Badge (Khod-style) */}
+      <a
+        href="https://mannnish-kappa.vercel.app/"
+        target="_blank"
+        rel="noopener noreferrer"
+        className="fixed bottom-3 left-3 sm:bottom-5 sm:left-5 z-40 flex items-center gap-2.5 sm:gap-3 px-3 py-2 sm:px-4 sm:py-2.5 rounded-xl bg-slate-900/85 dark:bg-slate-900/85 backdrop-blur-md border border-white/15 shadow-2xl hover:border-amber-300/50 transition group"
+      >
+        <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-white/10 text-white flex items-center justify-center font-extrabold text-xs sm:text-sm tracking-tight">
+          MK
+        </div>
+        <div className="text-[11px] sm:text-xs leading-tight">
+          <p className="text-slate-300 hidden sm:block">Built &amp; designed</p>
+          <p className="text-slate-300">
+            <span className="sm:hidden">By </span>
+            <span className="hidden sm:inline">by </span>
+            <span className="font-semibold text-amber-300 group-hover:underline">Manish Kumawat</span>
+          </p>
+        </div>
+      </a>
     </div>
   );
 }

@@ -123,16 +123,19 @@ export default function HomePage() {
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
       <header
         onContextMenu={(e) => e.preventDefault()}
-        className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-6 py-3.5 flex items-center justify-between shrink-0"
+        className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3 flex items-center justify-between gap-2 shrink-0"
       >
-        <div className="flex items-center gap-2.5">
+        <Link
+          href="/"
+          className="flex items-center gap-2 sm:gap-2.5 cursor-pointer hover:opacity-85 transition-opacity shrink-0"
+        >
           <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center">
             <Cloud className="w-4 h-4" />
           </div>
-          <span className="font-bold text-lg">{APP_NAME}</span>
-        </div>
+          <span className="font-bold text-base sm:text-lg">{APP_NAME}</span>
+        </Link>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 sm:gap-3">
           <button
             onClick={toggleDarkMode}
             title={darkMode ? "Switch to Light Mode" : "Switch to Dark Mode"}
@@ -140,30 +143,31 @@ export default function HomePage() {
           >
             {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
-          <span className="text-sm text-slate-600 dark:text-slate-300 hidden sm:inline">
+          <span className="text-sm text-slate-600 dark:text-slate-300 hidden md:inline truncate max-w-[180px]">
             {profile.email}
           </span>
           {profile.role === "admin" && (
             <Link
               href="/admin"
-              className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-medium inline-flex items-center gap-1.5"
+              className="px-2.5 sm:px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-medium inline-flex items-center gap-1.5"
             >
               <Shield className="w-3.5 h-3.5 text-blue-600" />
-              Admin Panel
+              <span className="hidden sm:inline">Admin Panel</span>
+              <span className="sm:hidden">Admin</span>
             </Link>
           )}
           <button
             onClick={handleLogout}
-            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+            className="px-2.5 sm:px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
-            Sign Out
+            <span className="hidden sm:inline">Sign Out</span>
           </button>
         </div>
       </header>
 
       {!isTelegramReady ? (
-        <main className="max-w-5xl mx-auto p-8 w-full">
+        <main className="max-w-5xl mx-auto p-4 sm:p-8 w-full">
           <TelegramConnect
             userId={profile.id}
             onConnected={(channelId) => {

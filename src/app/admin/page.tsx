@@ -524,21 +524,24 @@ export default function AdminPage() {
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
-      <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-6 py-4 flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <Shield className="w-5 h-5 text-blue-600" />
-          <h1 className="text-lg font-semibold">Admin Panel — Full Control</h1>
+      <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3.5 sm:py-4 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+          <Shield className="w-5 h-5 text-blue-600 shrink-0" />
+          <h1 className="text-base sm:text-lg font-semibold truncate">
+            Admin Panel <span className="hidden sm:inline">— Full Control</span>
+          </h1>
         </div>
         <Link
           href="/"
-          className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+          className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white shrink-0"
         >
           <ArrowLeft className="w-4 h-4" />
-          Back to Drive
+          <span className="hidden sm:inline">Back to Drive</span>
+          <span className="sm:hidden">Drive</span>
         </Link>
       </header>
 
-      <main className="max-w-6xl mx-auto p-6 space-y-6">
+      <main className="max-w-6xl mx-auto p-4 sm:p-6 space-y-6">
         {notice && (
           <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-sm">
             {notice}

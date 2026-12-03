@@ -32,6 +32,7 @@ import {
   List,
   Loader2,
   Lock,
+  Menu,
   MoreVertical,
   Pencil,
   Plus,
@@ -202,6 +203,7 @@ export default function DriveWorkspace({
   } | null>(null);
   const [bgContextMenu, setBgContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [showNewMenu, setShowNewMenu] = useState(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [transfers, setTransfers] = useState<TransferTask[]>([]);
   const [uploadBatch, setUploadBatch] = useState<{
     totalFiles: number;
@@ -1550,12 +1552,34 @@ export default function DriveWorkspace({
         </div>
       )}
 
-      {/* Left Sidebar (Fixed, independent scroll if needed) */}
+      {/* Mobile Sidebar Backdrop */}
+      {mobileSidebarOpen && (
+        <div
+          className="fixed inset-0 z-30 bg-slate-900/50 backdrop-blur-[1px] md:hidden"
+          onClick={() => setMobileSidebarOpen(false)}
+        />
+      )}
+
+      {/* Left Sidebar (Fixed on desktop/tablet, slide-over drawer on mobile) */}
       <aside
         onContextMenu={(e) => e.preventDefault()}
-        className="w-full md:w-64 bg-white dark:bg-slate-900 border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800 p-4 flex flex-col justify-between shrink-0 md:h-full md:overflow-y-auto"
+        className={`fixed inset-y-0 left-0 z-40 w-64 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 p-4 flex flex-col justify-between shrink-0 h-full overflow-y-auto transition-transform duration-200 md:static md:translate-x-0 ${
+          mobileSidebarOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full"
+        }`}
       >
         <div>
+          <div className="flex items-center justify-between mb-3 md:hidden">
+            <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+              Drive Menu
+            </span>
+            <button
+              onClick={() => setMobileSidebarOpen(false)}
+              className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 cursor-pointer"
+              aria-label="Close menu"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
           <div className="relative mb-5" onClick={(e) => e.stopPropagation()}>
             <button
               onClick={(e) => {
@@ -1603,7 +1627,10 @@ export default function DriveWorkspace({
 
           <nav className="space-y-1">
             <button
-              onClick={() => switchSection("drive")}
+              onClick={() => {
+                switchSection("drive");
+                setMobileSidebarOpen(false);
+              }}
               className={`w-full px-3.5 py-2.5 rounded-xl text-sm font-medium flex items-center gap-3 cursor-pointer ${
                 section === "drive"
                   ? "bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-400"
@@ -1614,7 +1641,10 @@ export default function DriveWorkspace({
               My Drive
             </button>
             <button
-              onClick={() => switchSection("recent")}
+              onClick={() => {
+                switchSection("recent");
+                setMobileSidebarOpen(false);
+              }}
               className={`w-full px-3.5 py-2.5 rounded-xl text-sm font-medium flex items-center gap-3 cursor-pointer ${
                 section === "recent"
                   ? "bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-400"
@@ -1625,7 +1655,10 @@ export default function DriveWorkspace({
               Recent
             </button>
             <button
-              onClick={() => switchSection("starred")}
+              onClick={() => {
+                switchSection("starred");
+                setMobileSidebarOpen(false);
+              }}
               className={`w-full px-3.5 py-2.5 rounded-xl text-sm font-medium flex items-center gap-3 cursor-pointer ${
                 section === "starred"
                   ? "bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-400"
@@ -1636,7 +1669,10 @@ export default function DriveWorkspace({
               Starred
             </button>
             <button
-              onClick={() => switchSection("trash")}
+              onClick={() => {
+                switchSection("trash");
+                setMobileSidebarOpen(false);
+              }}
               className={`w-full px-3.5 py-2.5 rounded-xl text-sm font-medium flex items-center gap-3 cursor-pointer ${
                 section === "trash"
                   ? "bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-400"
@@ -1715,7 +1751,7 @@ export default function DriveWorkspace({
       {/* Main Content (Scrolls independently) */}
       <div
         ref={workspaceRef}
-        className="flex-1 flex flex-col p-6 overflow-y-auto overflow-x-hidden relative"
+        className="flex-1 flex flex-col p-3 sm:p-6 overflow-y-auto overflow-x-hidden relative"
         onMouseDown={(e) => {
           if (e.button !== 0) return;
           const target = e.target as HTMLElement;
@@ -1773,15 +1809,24 @@ export default function DriveWorkspace({
           )}
         {/* Top Toolbar */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5">
-          <div className="relative flex-1 max-w-md">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search in Drive..."
-              className="w-full pl-10 pr-4 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 select-text"
-            />
+          <div className="flex items-center gap-2 flex-1 max-w-md">
+            <button
+              onClick={() => setMobileSidebarOpen(true)}
+              className="md:hidden p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 shrink-0 cursor-pointer"
+              aria-label="Open Drive menu"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search in Drive..."
+                className="w-full pl-10 pr-4 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 select-text"
+              />
+            </div>
           </div>
 
           <div className="flex items-center gap-2">
@@ -2928,7 +2973,7 @@ export default function DriveWorkspace({
       {infoItem && (
         <aside
           onContextMenu={(e) => e.preventDefault()}
-          className="w-full md:w-80 bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 p-5 flex flex-col justify-between shrink-0 overflow-y-auto"
+          className="fixed inset-y-0 right-0 z-40 w-full sm:w-80 md:static bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 p-5 flex flex-col justify-between shrink-0 overflow-y-auto shadow-2xl md:shadow-none"
         >
           <div className="space-y-5">
             <div className="flex items-center justify-between">

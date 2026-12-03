@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { Cloud, Lock, Mail, Loader2, ShieldAlert } from "lucide-react";
@@ -90,10 +91,17 @@ export default function LoginPage() {
     <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-white rounded-2xl shadow-lg border border-slate-200 p-8">
         <div className="flex flex-col items-center mb-8">
-          <div className="w-12 h-12 rounded-xl bg-blue-600 text-white flex items-center justify-center mb-3 shadow-sm">
-            <Cloud className="w-6 h-6" />
-          </div>
-          <h1 className="text-2xl font-bold text-slate-900">{APP_NAME}</h1>
+          <Link
+            href="/"
+            className="flex flex-col items-center group cursor-pointer"
+          >
+            <div className="w-12 h-12 rounded-xl bg-blue-600 text-white flex items-center justify-center mb-3 shadow-sm group-hover:scale-105 transition-transform">
+              <Cloud className="w-6 h-6" />
+            </div>
+            <h1 className="text-2xl font-bold text-slate-900 group-hover:text-blue-600 transition-colors">
+              {APP_NAME}
+            </h1>
+          </Link>
           <p className="text-sm text-slate-500 mt-1">
             Private Telegram Cloud Storage Workspace
           </p>
