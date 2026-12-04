@@ -546,7 +546,7 @@ class SupabaseRepo(context: Context) {
         folderId: String?,
         channelIdStr: String,
         telegramMsgIds: List<Long>
-    ): Result<Unit> = withContext(Dispatchers.IO) {
+    ): Result<String> = withContext(Dispatchers.IO) {
         try {
             val uid = userId ?: return@withContext Result.failure(Exception("Not signed in"))
             val body = JSONObject().apply {
@@ -564,14 +564,15 @@ class SupabaseRepo(context: Context) {
                 authHeaders(
                     Request.Builder()
                         .url("$baseUrl/rest/v1/files")
-                        .addHeader("Prefer", "return=minimal")
+                        .addHeader("Prefer", "return=representation")
                 ).post(body).build()
             }.use { resp ->
+                val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    val errBody = resp.body?.string().orEmpty()
-                    return@withContext Result.failure(Exception("Index save error (${resp.code}): $errBody"))
+                    return@withContext Result.failure(Exception("Index save error (${resp.code}): $raw"))
                 }
-                Result.success(Unit)
+                val insertedId = runCatching { JSONArray(raw).getJSONObject(0).getString("id") }.getOrDefault("")
+                Result.success(insertedId)
             }
         } catch (e: Exception) {
             Result.failure(e)

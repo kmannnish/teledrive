@@ -80,20 +80,24 @@ class FolderSyncWorker(
             syncPrefs.saveFolders(updatedFolders)
         }
 
-        val pendingQueue = mutableListOf<Pair<String?, DocumentFile>>()
-        suspend fun collectDir(dir: DocumentFile, remoteParentId: String?) {
+        val pendingQueue = mutableListOf<Triple<String?, String, DocumentFile>>()
+        val currentLocalKeys = mutableSetOf<String>()
+        val mirroredTreeUris = updatedFolders.filter { it.mirrorDeletions }.map { it.treeUri }.toSet()
+
+        suspend fun collectDir(dir: DocumentFile, remoteParentId: String?, treeUri: String) {
             for (child in dir.listFiles()) {
                 if (isStopped) return
                 if (child.isDirectory) {
                     if (syncPrefs.syncSubfolders) {
                         val subName = child.name ?: continue
                         val subRemoteId = repo.findOrCreateFolder(subName, remoteParentId).getOrNull()?.id ?: remoteParentId
-                        collectDir(child, subRemoteId)
+                        collectDir(child, subRemoteId, treeUri)
                     }
                 } else if (child.isFile && child.length() > 0L) {
                     val fileKey = "${child.uri}|${child.length()}|${child.lastModified()}"
+                    currentLocalKeys.add(fileKey)
                     if (!syncPrefs.isSynced(fileKey)) {
-                        pendingQueue.add(remoteParentId to child)
+                        pendingQueue.add(Triple(remoteParentId, treeUri, child))
                     }
                 }
             }
@@ -102,22 +106,16 @@ class FolderSyncWorker(
         for (mapping in updatedFolders) {
             if (isStopped) break
             val tree = DocumentFile.fromTreeUri(applicationContext, Uri.parse(mapping.treeUri)) ?: continue
-            collectDir(tree, mapping.remoteFolderId)
+            collectDir(tree, mapping.remoteFolderId, mapping.treeUri)
         }
 
         val totalFiles = pendingQueue.size
-        val dateStr = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()).format(Date())
-        if (totalFiles == 0) {
-            syncPrefs.lastSyncStatus = "$modeLabel: Up to date ($dateStr)"
-            SyncProgressBus.update(SyncProgressState(isSyncing = false, lastCompletedEpochMs = System.currentTimeMillis()))
-            return Result.success()
-        }
-
         var uploadedCount = 0
         var failedCount = 0
+        var deletedCount = 0
         var lastError: String? = null
 
-        pendingQueue.forEachIndexed { index, (targetFolderId, doc) ->
+        pendingQueue.forEachIndexed { index, (targetFolderId, treeUri, doc) ->
             if (isStopped) return@forEachIndexed
             val name = doc.name ?: "file_${index + 1}"
             val size = doc.length()
@@ -168,7 +166,7 @@ class FolderSyncWorker(
                         telegramMsgIds = listOf(serverMsgId)
                     )
                     if (ins.isSuccess) {
-                        syncPrefs.markSynced(fileKey)
+                        syncPrefs.saveSyncedRecord(fileKey, treeUri, ins.getOrThrow(), serverMsgId)
                         uploadedCount++
                     } else {
                         failedCount++
@@ -186,12 +184,34 @@ class FolderSyncWorker(
             }
         }
 
+        // Optional per-folder Mirror Local Deletions (only for folders with Mirror ON)
+        if (mirroredTreeUris.isNotEmpty() && !isStopped) {
+            val stale = syncPrefs.getSyncedRecords().filter {
+                it.treeUri in mirroredTreeUris && it.fileKey !in currentLocalKeys
+            }
+            if (stale.isNotEmpty()) {
+                val msgIds = stale.map { it.msgId }.filter { it > 0L }
+                if (msgIds.isNotEmpty()) tg.deleteMessages(channelId, msgIds)
+                val removedKeys = mutableSetOf<String>()
+                for (rec in stale) {
+                    if (repo.deleteForeverFile(rec.fileId).isSuccess) {
+                        removedKeys.add(rec.fileKey)
+                        deletedCount++
+                    }
+                }
+                syncPrefs.removeSyncedKeys(removedKeys)
+            }
+        }
+
         val doneTimeStr = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()).format(Date())
-        val summary = if (failedCount > 0) {
-            val errSuffix = lastError?.let { " ($it)" } ?: ""
-            "$modeLabel: $uploadedCount/$totalFiles synced, $failedCount failed ($doneTimeStr)$errSuffix"
-        } else {
-            "$modeLabel: $uploadedCount/$totalFiles synced ($doneTimeStr)"
+        val delNote = if (deletedCount > 0) ", $deletedCount deleted" else ""
+        val summary = when {
+            totalFiles == 0 && deletedCount == 0 -> "$modeLabel: Up to date ($doneTimeStr)"
+            failedCount > 0 -> {
+                val errSuffix = lastError?.let { " ($it)" } ?: ""
+                "$modeLabel: $uploadedCount/$totalFiles synced$delNote, $failedCount failed ($doneTimeStr)$errSuffix"
+            }
+            else -> "$modeLabel: $uploadedCount/$totalFiles synced$delNote ($doneTimeStr)"
         }
         syncPrefs.lastSyncStatus = summary
         SyncProgressBus.update(

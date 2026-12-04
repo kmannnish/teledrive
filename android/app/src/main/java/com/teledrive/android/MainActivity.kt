@@ -2469,38 +2469,91 @@ fun AutoSyncScreen(
                         Text("No phone folders added yet (e.g., Camera, Documents).", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                     } else {
                         folders.forEach { folder ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (folder.mirrorDeletions) Color(0xFFFEF2F2) else Color(0xFFF8FAFC),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (folder.mirrorDeletions) Color(0xFFFECACA) else Color(0xFFE2E8F0)
+                                ),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                    Icon(Icons.Default.Folder, contentDescription = null, tint = Color(0xFFF59E0B))
-                                    Spacer(Modifier.width(8.dp))
-                                    Column {
-                                        Text(folder.displayName, fontWeight = FontWeight.Medium)
-                                        val st = folderStatsMap[folder.treeUri]
-                                        val statText = if (st == null) {
-                                            "Scanning..."
-                                        } else if (st.pendingFiles > 0) {
-                                            "${st.syncedFiles} synced • ${st.pendingFiles} pending (${formatBytes(st.pendingBytes)})"
-                                        } else {
-                                            "All ${st.totalFiles} file(s) synced ✓"
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                            Icon(
+                                                Icons.Default.Folder,
+                                                contentDescription = null,
+                                                tint = if (folder.mirrorDeletions) Color(0xFFDC2626) else Color(0xFFF59E0B)
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Column {
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    Text(folder.displayName, fontWeight = FontWeight.SemiBold)
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = if (folder.mirrorDeletions) Color(0xFFFEE2E2) else Color(0xFFDBEAFE)
+                                                    ) {
+                                                        Text(
+                                                            if (folder.mirrorDeletions) "Mirror (2-Way)" else "1-Way Backup",
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = if (folder.mirrorDeletions) Color(0xFFB91C1C) else Color(0xFF1D4ED8),
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                                val st = folderStatsMap[folder.treeUri]
+                                                val statText = if (st == null) {
+                                                    "Scanning..."
+                                                } else if (st.pendingFiles > 0) {
+                                                    "${st.syncedFiles} synced • ${st.pendingFiles} pending (${formatBytes(st.pendingBytes)})"
+                                                } else {
+                                                    "All ${st.totalFiles} file(s) synced ✓"
+                                                }
+                                                Text(
+                                                    "Drive/${folder.displayName} • $statText",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (st != null && st.pendingFiles > 0) Color(0xFF2563EB) else Color.Gray
+                                                )
+                                            }
                                         }
+                                        IconButton(onClick = {
+                                            val updated = folders.filterNot { it.treeUri == folder.treeUri }
+                                            folders = updated
+                                            syncPrefs.saveFolders(updated)
+                                            syncPrefs.applySchedule(context)
+                                        }) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Remove")
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
                                         Text(
-                                            "Drive/${folder.displayName} • $statText",
+                                            if (folder.mirrorDeletions) "Deletes on phone also delete from Telegram & Drive"
+                                            else "Safe backup: deleted phone files stay in Cloud",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (st != null && st.pendingFiles > 0) Color(0xFF2563EB) else Color.Gray
+                                            color = if (folder.mirrorDeletions) Color(0xFFB91C1C) else Color.Gray,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Switch(
+                                            checked = folder.mirrorDeletions,
+                                            onCheckedChange = { isMirror ->
+                                                val updated = folders.map {
+                                                    if (it.treeUri == folder.treeUri) it.copy(mirrorDeletions = isMirror) else it
+                                                }
+                                                folders = updated
+                                                syncPrefs.saveFolders(updated)
+                                            }
                                         )
                                     }
-                                }
-                                IconButton(onClick = {
-                                    val updated = folders.filterNot { it.treeUri == folder.treeUri }
-                                    folders = updated
-                                    syncPrefs.saveFolders(updated)
-                                    syncPrefs.applySchedule(context)
-                                }) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Remove")
                                 }
                             }
                         }

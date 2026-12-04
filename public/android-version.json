@@ -1,9 +1,8 @@
 {
-  "versionCode": 12,
-  "versionName": "2.1.4",
+  "versionCode": 14,
+  "versionName": "2.2.1",
   "apkUrl": "https://github.com/kmannnish/teledrive/releases/latest/download/TeleDrive.apk",
   "whatsNew": [
-    "Added SyncBootReceiver & app-launch ensureScheduled so periodic Auto-Sync stays registered after updates/reboots",
-    "Added live WorkManager Schedule status indicator in Auto-Sync tab"
+    "Per-folder Mirror (2-Way) vs 1-Way Backup toggle & visual badge on each synced folder card"
   ]
 }

@@ -26,7 +26,8 @@ enum class SyncScheduleMode(val label: String) {
 data class SyncFolderMapping(
     val treeUri: String,
     val displayName: String,
-    val remoteFolderId: String?
+    val remoteFolderId: String?,
+    val mirrorDeletions: Boolean = false
 )
 
 data class FolderPendingStats(
@@ -34,6 +35,13 @@ data class FolderPendingStats(
     val syncedFiles: Int,
     val pendingFiles: Int,
     val pendingBytes: Long
+)
+
+data class SyncedRecord(
+    val fileKey: String,
+    val treeUri: String,
+    val fileId: String,
+    val msgId: Long
 )
 
 data class SyncProgressState(
@@ -103,7 +111,8 @@ class SyncPrefs(context: Context) {
                     SyncFolderMapping(
                         treeUri = o.getString("treeUri"),
                         displayName = o.getString("displayName"),
-                        remoteFolderId = if (o.isNull("remoteFolderId")) null else o.optString("remoteFolderId")
+                        remoteFolderId = if (o.isNull("remoteFolderId")) null else o.optString("remoteFolderId"),
+                        mirrorDeletions = o.optBoolean("mirrorDeletions", false)
                     )
                 )
             }
@@ -119,6 +128,7 @@ class SyncPrefs(context: Context) {
                     put("displayName", item.displayName)
                     if (item.remoteFolderId != null) put("remoteFolderId", item.remoteFolderId)
                     else put("remoteFolderId", JSONObject.NULL)
+                    put("mirrorDeletions", item.mirrorDeletions)
                 }
             )
         }
@@ -164,6 +174,59 @@ class SyncPrefs(context: Context) {
         val current = (prefs.getStringSet("synced_keys", emptySet()) ?: emptySet()).toMutableSet()
         current.add(fileKey)
         prefs.edit().putStringSet("synced_keys", current).apply()
+    }
+
+    fun saveSyncedRecord(fileKey: String, treeUri: String, fileId: String, msgId: Long) {
+        markSynced(fileKey)
+        if (fileId.isBlank()) return
+        val arr = runCatching { JSONArray(prefs.getString("synced_records_json", "[]") ?: "[]") }.getOrNull() ?: JSONArray()
+        val out = JSONArray()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            if (o.optString("fileKey") != fileKey) out.put(o)
+        }
+        out.put(
+            JSONObject().apply {
+                put("fileKey", fileKey)
+                put("treeUri", treeUri)
+                put("fileId", fileId)
+                put("msgId", msgId)
+            }
+        )
+        prefs.edit().putString("synced_records_json", out.toString()).apply()
+    }
+
+    fun getSyncedRecords(): List<SyncedRecord> {
+        val arr = runCatching { JSONArray(prefs.getString("synced_records_json", "[]") ?: "[]") }.getOrNull() ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                add(
+                    SyncedRecord(
+                        fileKey = o.getString("fileKey"),
+                        treeUri = o.getString("treeUri"),
+                        fileId = o.getString("fileId"),
+                        msgId = o.optLong("msgId", 0L)
+                    )
+                )
+            }
+        }
+    }
+
+    fun removeSyncedKeys(keysToRemove: Set<String>) {
+        if (keysToRemove.isEmpty()) return
+        val current = (prefs.getStringSet("synced_keys", emptySet()) ?: emptySet()).toMutableSet()
+        current.removeAll(keysToRemove)
+        val arr = runCatching { JSONArray(prefs.getString("synced_records_json", "[]") ?: "[]") }.getOrNull() ?: JSONArray()
+        val out = JSONArray()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            if (o.optString("fileKey") !in keysToRemove) out.put(o)
+        }
+        prefs.edit()
+            .putStringSet("synced_keys", current)
+            .putString("synced_records_json", out.toString())
+            .apply()
     }
 
     fun applySchedule(context: Context) {
