@@ -1,6 +1,7 @@
 package com.teledrive.android
 
 import android.Manifest
+import android.app.TimePickerDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
@@ -42,6 +43,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -60,6 +62,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -2264,6 +2267,7 @@ fun AutoSyncScreen(
     var scheduleMode by remember { mutableStateOf(syncPrefs.scheduleMode) }
     var dailyHour by remember { mutableIntStateOf(syncPrefs.dailyHour) }
     var dailyMinute by remember { mutableIntStateOf(syncPrefs.dailyMinute) }
+    var customMinutesInput by remember { mutableStateOf(syncPrefs.customIntervalMinutes.toString()) }
     var folders by remember { mutableStateOf(syncPrefs.getFolders()) }
     var lastStatus by remember { mutableStateOf(syncPrefs.lastSyncStatus) }
     var folderStatsMap by remember { mutableStateOf<Map<String, FolderPendingStats>>(emptyMap()) }
@@ -2423,26 +2427,57 @@ fun AutoSyncScreen(
                         }
                     }
 
+                    if (scheduleMode == SyncScheduleMode.CUSTOM_MINUTES) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = customMinutesInput,
+                                onValueChange = { txt -> customMinutesInput = txt.filter { it.isDigit() } },
+                                label = { Text("Minutes (min 15)") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(onClick = {
+                                val mins = (customMinutesInput.toIntOrNull() ?: 30).coerceIn(15, 10080)
+                                customMinutesInput = mins.toString()
+                                syncPrefs.customIntervalMinutes = mins
+                                syncPrefs.applySchedule(context)
+                                Toast.makeText(context, "Sync interval set to every $mins min", Toast.LENGTH_SHORT).show()
+                            }) {
+                                Text("Apply")
+                            }
+                        }
+                    }
+
                     if (scheduleMode == SyncScheduleMode.DAILY_TIME) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("Daily Sync Time:", fontWeight = FontWeight.Medium)
                             OutlinedButton(onClick = {
-                                dailyHour = (dailyHour + 1) % 24
-                                syncPrefs.dailyHour = dailyHour
-                                syncPrefs.applySchedule(context)
+                                TimePickerDialog(
+                                    context,
+                                    { _, h, m ->
+                                        dailyHour = h
+                                        dailyMinute = m
+                                        syncPrefs.dailyHour = h
+                                        syncPrefs.dailyMinute = m
+                                        syncPrefs.applySchedule(context)
+                                    },
+                                    dailyHour,
+                                    dailyMinute,
+                                    false
+                                ).show()
                             }) {
-                                Text(String.format(Locale.getDefault(), "%02d hr", dailyHour))
-                            }
-                            OutlinedButton(onClick = {
-                                dailyMinute = (dailyMinute + 15) % 60
-                                syncPrefs.dailyMinute = dailyMinute
-                                syncPrefs.applySchedule(context)
-                            }) {
-                                Text(String.format(Locale.getDefault(), "%02d min", dailyMinute))
+                                Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(String.format(Locale.getDefault(), "%02d:%02d", dailyHour, dailyMinute))
                             }
                         }
                     }
@@ -2506,6 +2541,20 @@ fun AutoSyncScreen(
                                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                                         )
                                                     }
+                                                    if (folder.autoDownload) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(6.dp),
+                                                            color = Color(0xFFD1FAE5)
+                                                        ) {
+                                                            Text(
+                                                                "Auto-DL",
+                                                                fontSize = 10.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = Color(0xFF047857),
+                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                                 val st = folderStatsMap[folder.treeUri]
                                                 val statText = if (st == null) {
@@ -2548,6 +2597,29 @@ fun AutoSyncScreen(
                                             onCheckedChange = { isMirror ->
                                                 val updated = folders.map {
                                                     if (it.treeUri == folder.treeUri) it.copy(mirrorDeletions = isMirror) else it
+                                                }
+                                                folders = updated
+                                                syncPrefs.saveFolders(updated)
+                                            }
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            if (folder.autoDownload) "Auto-Download ON: new cloud files save to phone"
+                                            else "Auto-Download OFF: cloud files stay online only",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (folder.autoDownload) Color(0xFF047857) else Color.Gray,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Switch(
+                                            checked = folder.autoDownload,
+                                            onCheckedChange = { isAutoDl ->
+                                                val updated = folders.map {
+                                                    if (it.treeUri == folder.treeUri) it.copy(autoDownload = isAutoDl) else it
                                                 }
                                                 folders = updated
                                                 syncPrefs.saveFolders(updated)

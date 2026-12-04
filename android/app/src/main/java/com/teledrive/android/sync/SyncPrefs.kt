@@ -1,6 +1,8 @@
 package com.teledrive.android.sync
 
 import android.content.Context
+import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
@@ -17,9 +19,11 @@ import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
 enum class SyncScheduleMode(val label: String) {
+    INSTANT("Instant (Real-Time on folder change)"),
     INTERVAL_15M("Every 15 minutes"),
     INTERVAL_1H("Every 1 hour"),
     INTERVAL_6H("Every 6 hours"),
+    CUSTOM_MINUTES("Custom interval (minutes)"),
     DAILY_TIME("Daily at chosen time")
 }
 
@@ -27,7 +31,8 @@ data class SyncFolderMapping(
     val treeUri: String,
     val displayName: String,
     val remoteFolderId: String?,
-    val mirrorDeletions: Boolean = false
+    val mirrorDeletions: Boolean = false,
+    val autoDownload: Boolean = false
 )
 
 data class FolderPendingStats(
@@ -97,6 +102,10 @@ class SyncPrefs(context: Context) {
         get() = prefs.getInt("daily_minute", 0)
         set(v) = prefs.edit().putInt("daily_minute", v.coerceIn(0, 59)).apply()
 
+    var customIntervalMinutes: Int
+        get() = prefs.getInt("custom_interval_minutes", 30)
+        set(v) = prefs.edit().putInt("custom_interval_minutes", v.coerceIn(15, 10080)).apply()
+
     var lastSyncStatus: String
         get() = prefs.getString("last_sync_status", "Never synced yet") ?: "Never synced yet"
         set(v) = prefs.edit().putString("last_sync_status", v).apply()
@@ -112,7 +121,8 @@ class SyncPrefs(context: Context) {
                         treeUri = o.getString("treeUri"),
                         displayName = o.getString("displayName"),
                         remoteFolderId = if (o.isNull("remoteFolderId")) null else o.optString("remoteFolderId"),
-                        mirrorDeletions = o.optBoolean("mirrorDeletions", false)
+                        mirrorDeletions = o.optBoolean("mirrorDeletions", false),
+                        autoDownload = o.optBoolean("autoDownload", false)
                     )
                 )
             }
@@ -129,6 +139,7 @@ class SyncPrefs(context: Context) {
                     if (item.remoteFolderId != null) put("remoteFolderId", item.remoteFolderId)
                     else put("remoteFolderId", JSONObject.NULL)
                     put("mirrorDeletions", item.mirrorDeletions)
+                    put("autoDownload", item.autoDownload)
                 }
             )
         }
@@ -239,8 +250,10 @@ class SyncPrefs(context: Context) {
 
     private fun enqueuePeriodic(context: Context, policy: ExistingPeriodicWorkPolicy) {
         val wm = WorkManager.getInstance(context)
-        if (!autoSyncEnabled || getFolders().isEmpty()) {
+        val folders = getFolders()
+        if (!autoSyncEnabled || folders.isEmpty()) {
             wm.cancelUniqueWork(PERIODIC_WORK_NAME)
+            wm.cancelUniqueWork(INSTANT_TRIGGER_WORK_NAME)
             return
         }
 
@@ -250,9 +263,11 @@ class SyncPrefs(context: Context) {
             .build()
 
         val (repeatMinutes, initialDelayMinutes) = when (scheduleMode) {
+            SyncScheduleMode.INSTANT -> 15L to 0L
             SyncScheduleMode.INTERVAL_15M -> 15L to 0L
             SyncScheduleMode.INTERVAL_1H -> 60L to 0L
             SyncScheduleMode.INTERVAL_6H -> 360L to 0L
+            SyncScheduleMode.CUSTOM_MINUTES -> customIntervalMinutes.coerceAtLeast(15).toLong() to 0L
             SyncScheduleMode.DAILY_TIME -> 24L * 60L to computeDelayMinutes(dailyHour, dailyMinute)
         }
 
@@ -267,6 +282,43 @@ class SyncPrefs(context: Context) {
             policy,
             req
         )
+
+        if (scheduleMode == SyncScheduleMode.INSTANT) {
+            enqueueInstantTrigger(context, folders)
+        } else {
+            wm.cancelUniqueWork(INSTANT_TRIGGER_WORK_NAME)
+        }
+    }
+
+    fun enqueueInstantTrigger(context: Context, folders: List<SyncFolderMapping> = getFolders()) {
+        val wm = WorkManager.getInstance(context)
+        if (!autoSyncEnabled || scheduleMode != SyncScheduleMode.INSTANT || folders.isEmpty()) {
+            wm.cancelUniqueWork(INSTANT_TRIGGER_WORK_NAME)
+            return
+        }
+        val builder = Constraints.Builder()
+            .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+            .setRequiresCharging(chargingOnly)
+
+        var addedUri = false
+        for (f in folders) {
+            runCatching {
+                val treeUri = Uri.parse(f.treeUri)
+                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                    treeUri,
+                    DocumentsContract.getTreeDocumentId(treeUri)
+                )
+                builder.addContentUriTrigger(childrenUri, true)
+                addedUri = true
+            }
+        }
+        if (!addedUri) return
+
+        val req = OneTimeWorkRequestBuilder<FolderSyncWorker>()
+            .setConstraints(builder.build())
+            .setInputData(workDataOf("isManual" to false, "isInstant" to true))
+            .build()
+        wm.enqueueUniqueWork(INSTANT_TRIGGER_WORK_NAME, ExistingWorkPolicy.REPLACE, req)
     }
 
     fun getScheduledStateLabel(context: Context): String {
@@ -318,5 +370,6 @@ class SyncPrefs(context: Context) {
     companion object {
         private const val PERIODIC_WORK_NAME = "teledrive_periodic_sync"
         private const val ONETIME_WORK_NAME = "teledrive_manual_sync"
+        private const val INSTANT_TRIGGER_WORK_NAME = "teledrive_instant_sync"
     }
 }

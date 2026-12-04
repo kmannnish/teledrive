@@ -1,8 +1,10 @@
 {
-  "versionCode": 14,
-  "versionName": "2.2.1",
+  "versionCode": 15,
+  "versionName": "2.3.0",
   "apkUrl": "https://github.com/kmannnish/teledrive/releases/latest/download/TeleDrive.apk",
   "whatsNew": [
-    "Per-folder Mirror (2-Way) vs 1-Way Backup toggle & visual badge on each synced folder card"
+    "Per-folder Auto-Download toggle: download new cloud files directly into selected phone folders",
+    "Added Instant (Real-Time on folder change) sync option in Sync Schedule & Time",
+    "Custom sync interval (enter any minutes) & native TimePicker for exact daily sync time"
   ]
 }

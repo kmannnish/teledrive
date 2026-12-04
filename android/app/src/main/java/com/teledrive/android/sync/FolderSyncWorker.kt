@@ -113,6 +113,7 @@ class FolderSyncWorker(
         var uploadedCount = 0
         var failedCount = 0
         var deletedCount = 0
+        var downloadedCount = 0
         var lastError: String? = null
 
         pendingQueue.forEachIndexed { index, (targetFolderId, treeUri, doc) ->
@@ -203,15 +204,42 @@ class FolderSyncWorker(
             }
         }
 
+        // Optional per-folder Cloud -> Phone Auto-Download
+        for (mapping in updatedFolders.filter { it.autoDownload && it.remoteFolderId != null }) {
+            if (isStopped) break
+            val tree = DocumentFile.fromTreeUri(applicationContext, Uri.parse(mapping.treeUri)) ?: continue
+            val existingNames = tree.listFiles().mapNotNull { it.name }.toSet()
+            val remoteFiles = repo.listFiles(mapping.remoteFolderId).getOrNull() ?: continue
+            for (rf in remoteFiles) {
+                if (isStopped) break
+                if (rf.name in existingNames || rf.telegramMsgId <= 0L) continue
+                trySetForeground("Downloading ${rf.name} to ${mapping.displayName}...", 0, 0, indeterminate = true)
+                val dl = tg.downloadMessageFile(channelId, rf.telegramMsgId)
+                if (dl.isSuccess) {
+                    val srcFile = dl.getOrThrow()
+                    val createdDoc = tree.createFile(rf.mimeType.ifBlank { "application/octet-stream" }, rf.name)
+                    if (createdDoc != null) {
+                        applicationContext.contentResolver.openOutputStream(createdDoc.uri)?.use { out ->
+                            srcFile.inputStream().use { inp -> inp.copyTo(out) }
+                        }
+                        val newKey = "${createdDoc.uri}|${createdDoc.length()}|${createdDoc.lastModified()}"
+                        syncPrefs.saveSyncedRecord(newKey, mapping.treeUri, rf.id, rf.telegramMsgId)
+                        downloadedCount++
+                    }
+                }
+            }
+        }
+
         val doneTimeStr = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()).format(Date())
         val delNote = if (deletedCount > 0) ", $deletedCount deleted" else ""
+        val dlNote = if (downloadedCount > 0) ", $downloadedCount downloaded" else ""
         val summary = when {
-            totalFiles == 0 && deletedCount == 0 -> "$modeLabel: Up to date ($doneTimeStr)"
+            totalFiles == 0 && deletedCount == 0 && downloadedCount == 0 -> "$modeLabel: Up to date ($doneTimeStr)"
             failedCount > 0 -> {
                 val errSuffix = lastError?.let { " ($it)" } ?: ""
-                "$modeLabel: $uploadedCount/$totalFiles synced$delNote, $failedCount failed ($doneTimeStr)$errSuffix"
+                "$modeLabel: $uploadedCount/$totalFiles synced$dlNote$delNote, $failedCount failed ($doneTimeStr)$errSuffix"
             }
-            else -> "$modeLabel: $uploadedCount/$totalFiles synced$delNote ($doneTimeStr)"
+            else -> "$modeLabel: $uploadedCount/$totalFiles synced$dlNote$delNote ($doneTimeStr)"
         }
         syncPrefs.lastSyncStatus = summary
         SyncProgressBus.update(
@@ -225,6 +253,10 @@ class FolderSyncWorker(
         )
         val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.cancel(NOTIF_ID)
+
+        if (syncPrefs.autoSyncEnabled && syncPrefs.scheduleMode == SyncScheduleMode.INSTANT) {
+            syncPrefs.enqueueInstantTrigger(applicationContext, updatedFolders)
+        }
 
         return Result.success()
     }
