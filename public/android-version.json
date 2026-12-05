@@ -1,10 +1,9 @@
 {
-  "versionCode": 15,
-  "versionName": "2.3.0",
+  "versionCode": 16,
+  "versionName": "2.3.1",
   "apkUrl": "https://github.com/kmannnish/teledrive/releases/latest/download/TeleDrive.apk",
   "whatsNew": [
-    "Per-folder Auto-Download toggle: download new cloud files directly into selected phone folders",
-    "Added Instant (Real-Time on folder change) sync option in Sync Schedule & Time",
-    "Custom sync interval (enter any minutes) & native TimePicker for exact daily sync time"
+    "Fixed crash on folder selection & app launch caused by Android JobScheduler ContentUriTrigger restrictions",
+    "Added safe Instant Sync foreground watcher + read/write SAF URI permissions for Auto-Download"
   ]
 }

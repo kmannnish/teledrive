@@ -192,8 +192,26 @@ fun TeleDriveApp() {
     }
 
     LaunchedEffect(Unit) {
-        SyncPrefs(context).ensureScheduled(context)
+        runCatching { SyncPrefs(context).ensureScheduled(context) }
         checkUpdates(showUpToDateToast = false)
+    }
+
+    // In-app Instant Sync watcher: when Instant mode is selected and app is open, checks every 15s for new files
+    LaunchedEffect(signedIn, channelId) {
+        if (!signedIn || channelId.isNullOrBlank()) return@LaunchedEffect
+        val sp = SyncPrefs(context)
+        while (true) {
+            kotlinx.coroutines.delay(15_000L)
+            if (sp.autoSyncEnabled && sp.scheduleMode == SyncScheduleMode.INSTANT && !syncProgress.isSyncing) {
+                val folders = sp.getFolders()
+                val hasPending = withContext(Dispatchers.IO) {
+                    folders.any { sp.countPendingForFolder(context, it).pendingFiles > 0 }
+                }
+                if (hasPending) {
+                    sp.triggerSyncNow(context)
+                }
+            }
+        }
     }
 
     LaunchedEffect(signedIn, channelId, syncProgress.lastCompletedEpochMs) {
@@ -2285,8 +2303,11 @@ fun AutoSyncScreen(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
-        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         runCatching { context.contentResolver.takePersistableUriPermission(uri, flags) }
+            .onFailure {
+                runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            }
         val doc = DocumentFile.fromTreeUri(context, uri)
         val name = doc?.name ?: uri.lastPathSegment ?: "Phone Folder"
         scope.launch {

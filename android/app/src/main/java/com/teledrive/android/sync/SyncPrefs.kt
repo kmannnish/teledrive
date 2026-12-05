@@ -249,76 +249,46 @@ class SyncPrefs(context: Context) {
     }
 
     private fun enqueuePeriodic(context: Context, policy: ExistingPeriodicWorkPolicy) {
-        val wm = WorkManager.getInstance(context)
-        val folders = getFolders()
-        if (!autoSyncEnabled || folders.isEmpty()) {
-            wm.cancelUniqueWork(PERIODIC_WORK_NAME)
+        runCatching {
+            val wm = WorkManager.getInstance(context)
             wm.cancelUniqueWork(INSTANT_TRIGGER_WORK_NAME)
-            return
-        }
+            val folders = getFolders()
+            if (!autoSyncEnabled || folders.isEmpty()) {
+                wm.cancelUniqueWork(PERIODIC_WORK_NAME)
+                return
+            }
 
-        val constraints = Constraints.Builder()
-            .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
-            .setRequiresCharging(chargingOnly)
-            .build()
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+                .setRequiresCharging(chargingOnly)
+                .build()
 
-        val (repeatMinutes, initialDelayMinutes) = when (scheduleMode) {
-            SyncScheduleMode.INSTANT -> 15L to 0L
-            SyncScheduleMode.INTERVAL_15M -> 15L to 0L
-            SyncScheduleMode.INTERVAL_1H -> 60L to 0L
-            SyncScheduleMode.INTERVAL_6H -> 360L to 0L
-            SyncScheduleMode.CUSTOM_MINUTES -> customIntervalMinutes.coerceAtLeast(15).toLong() to 0L
-            SyncScheduleMode.DAILY_TIME -> 24L * 60L to computeDelayMinutes(dailyHour, dailyMinute)
-        }
+            val (repeatMinutes, initialDelayMinutes) = when (scheduleMode) {
+                SyncScheduleMode.INSTANT -> 15L to 0L
+                SyncScheduleMode.INTERVAL_15M -> 15L to 0L
+                SyncScheduleMode.INTERVAL_1H -> 60L to 0L
+                SyncScheduleMode.INTERVAL_6H -> 360L to 0L
+                SyncScheduleMode.CUSTOM_MINUTES -> customIntervalMinutes.coerceAtLeast(15).toLong() to 0L
+                SyncScheduleMode.DAILY_TIME -> 24L * 60L to computeDelayMinutes(dailyHour, dailyMinute)
+            }
 
-        val req = PeriodicWorkRequestBuilder<FolderSyncWorker>(repeatMinutes, TimeUnit.MINUTES)
-            .setConstraints(constraints)
-            .setInitialDelay(initialDelayMinutes, TimeUnit.MINUTES)
-            .setInputData(workDataOf("isManual" to false))
-            .build()
+            val req = PeriodicWorkRequestBuilder<FolderSyncWorker>(repeatMinutes, TimeUnit.MINUTES)
+                .setConstraints(constraints)
+                .setInitialDelay(initialDelayMinutes, TimeUnit.MINUTES)
+                .setInputData(workDataOf("isManual" to false))
+                .build()
 
-        wm.enqueueUniquePeriodicWork(
-            PERIODIC_WORK_NAME,
-            policy,
-            req
-        )
-
-        if (scheduleMode == SyncScheduleMode.INSTANT) {
-            enqueueInstantTrigger(context, folders)
-        } else {
-            wm.cancelUniqueWork(INSTANT_TRIGGER_WORK_NAME)
+            wm.enqueueUniquePeriodicWork(
+                PERIODIC_WORK_NAME,
+                policy,
+                req
+            )
         }
     }
 
     fun enqueueInstantTrigger(context: Context, folders: List<SyncFolderMapping> = getFolders()) {
-        val wm = WorkManager.getInstance(context)
-        if (!autoSyncEnabled || scheduleMode != SyncScheduleMode.INSTANT || folders.isEmpty()) {
-            wm.cancelUniqueWork(INSTANT_TRIGGER_WORK_NAME)
-            return
-        }
-        val builder = Constraints.Builder()
-            .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
-            .setRequiresCharging(chargingOnly)
-
-        var addedUri = false
-        for (f in folders) {
-            runCatching {
-                val treeUri = Uri.parse(f.treeUri)
-                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
-                    treeUri,
-                    DocumentsContract.getTreeDocumentId(treeUri)
-                )
-                builder.addContentUriTrigger(childrenUri, true)
-                addedUri = true
-            }
-        }
-        if (!addedUri) return
-
-        val req = OneTimeWorkRequestBuilder<FolderSyncWorker>()
-            .setConstraints(builder.build())
-            .setInputData(workDataOf("isManual" to false, "isInstant" to true))
-            .build()
-        wm.enqueueUniqueWork(INSTANT_TRIGGER_WORK_NAME, ExistingWorkPolicy.REPLACE, req)
+        // Handled safely via WorkManager 15-min periodic fallback + in-app foreground watcher;
+        // avoids Android JobScheduler TriggerContentUri crashes on SAF tree URIs.
     }
 
     fun getScheduledStateLabel(context: Context): String {
