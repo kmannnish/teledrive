@@ -15,23 +15,84 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [showResetModal, setShowResetModal] = useState(false);
+  const [resetTab, setResetTab] = useState<"otp" | "old">("otp");
+  const [resetEmail, setResetEmail] = useState("");
+  const [otpToken, setOtpToken] = useState("");
+  const [otpCode, setOtpCode] = useState("");
+  const [oldPass, setOldPass] = useState("");
+  const [newPass, setNewPass] = useState("");
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetErr, setResetErr] = useState("");
 
-  async function handleForgotPassword() {
-    setError("");
-    setNotice("");
-    if (!email.trim()) {
-      setError("Enter your email address above first, then click Forgot Password.");
+  function handleForgotPassword() {
+    setResetErr("");
+    setResetEmail(email.trim());
+    setOtpToken("");
+    setOtpCode("");
+    setOldPass("");
+    setNewPass("");
+    setShowResetModal(true);
+  }
+
+  async function handleSendOtp() {
+    setResetErr("");
+    if (!resetEmail.trim()) {
+      setResetErr("Please enter your email.");
       return;
     }
-    setLoading(true);
-    const { error: resetErr } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-      redirectTo: `${window.location.origin}/reset-password`,
-    });
-    setLoading(false);
-    if (resetErr) {
-      setError(resetErr.message);
-    } else {
-      setNotice("Password reset link sent! Check your email inbox.");
+    setResetBusy(true);
+    try {
+      const res = await fetch("/api/auth/reset-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "send_otp", email: resetEmail.trim() }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Failed to send OTP.");
+      setOtpToken(json.otpToken);
+    } catch (err: unknown) {
+      setResetErr(err instanceof Error ? err.message : "Failed to send OTP.");
+    } finally {
+      setResetBusy(false);
+    }
+  }
+
+  async function handleResetSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setResetErr("");
+    setResetBusy(true);
+    try {
+      const payload =
+        resetTab === "otp"
+          ? {
+              action: "verify_otp",
+              email: resetEmail.trim(),
+              otp: otpCode.trim(),
+              newPassword: newPass,
+              otpToken,
+            }
+          : {
+              action: "change_with_old",
+              email: resetEmail.trim(),
+              oldPassword: oldPass,
+              newPassword: newPass,
+            };
+
+      const res = await fetch("/api/auth/reset-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Reset failed.");
+      setShowResetModal(false);
+      setEmail(resetEmail.trim());
+      setNotice("Password updated! You can now sign in with your new password.");
+    } catch (err: unknown) {
+      setResetErr(err instanceof Error ? err.message : "Reset failed.");
+    } finally {
+      setResetBusy(false);
     }
   }
 
@@ -188,6 +249,139 @@ export default function LoginPage() {
           </p>
         </div>
       </div>
+
+      {showResetModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => setShowResetModal(false)}
+        >
+          <div
+            className="w-full max-w-md bg-white rounded-2xl shadow-xl border border-slate-200 p-6 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-bold text-slate-900">Reset Password</h2>
+              <button
+                type="button"
+                onClick={() => setShowResetModal(false)}
+                className="text-slate-400 hover:text-slate-700 text-sm cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100">
+              <button
+                type="button"
+                onClick={() => { setResetTab("otp"); setResetErr(""); }}
+                className={`py-2 rounded-lg text-xs font-semibold cursor-pointer ${
+                  resetTab === "otp" ? "bg-white text-blue-600 shadow-sm" : "text-slate-600"
+                }`}
+              >
+                Email 6-Digit OTP
+              </button>
+              <button
+                type="button"
+                onClick={() => { setResetTab("old"); setResetErr(""); }}
+                className={`py-2 rounded-lg text-xs font-semibold cursor-pointer ${
+                  resetTab === "old" ? "bg-white text-blue-600 shadow-sm" : "text-slate-600"
+                }`}
+              >
+                Use Old Password
+              </button>
+            </div>
+
+            {resetErr && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs">
+                {resetErr}
+              </div>
+            )}
+
+            <form onSubmit={handleResetSubmit} className="space-y-3">
+              <input
+                type="email"
+                required
+                value={resetEmail}
+                onChange={(e) => setResetEmail(e.target.value)}
+                placeholder="Account Email"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900"
+              />
+
+              {resetTab === "otp" ? (
+                <>
+                  {!otpToken ? (
+                    <button
+                      type="button"
+                      onClick={handleSendOtp}
+                      disabled={resetBusy}
+                      className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-medium cursor-pointer"
+                    >
+                      {resetBusy ? "Sending OTP..." : "Send 6-Digit OTP to Email"}
+                    </button>
+                  ) : (
+                    <>
+                      <p className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl p-2.5">
+                        6-digit OTP sent to {resetEmail}. Check your inbox!
+                      </p>
+                      <input
+                        type="text"
+                        required
+                        value={otpCode}
+                        onChange={(e) => setOtpCode(e.target.value)}
+                        placeholder="Enter 6-digit OTP"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900"
+                      />
+                      <input
+                        type="password"
+                        required
+                        minLength={6}
+                        value={newPass}
+                        onChange={(e) => setNewPass(e.target.value)}
+                        placeholder="New Password (min 6 chars)"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900"
+                      />
+                      <button
+                        type="submit"
+                        disabled={resetBusy}
+                        className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-medium cursor-pointer"
+                      >
+                        {resetBusy ? "Updating..." : "Verify OTP & Reset Password"}
+                      </button>
+                    </>
+                  )}
+                </>
+              ) : (
+                <>
+                  <input
+                    type="password"
+                    required
+                    value={oldPass}
+                    onChange={(e) => setOldPass(e.target.value)}
+                    placeholder="Current / Previous Password"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900"
+                  />
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={newPass}
+                    onChange={(e) => setNewPass(e.target.value)}
+                    placeholder="New Password (min 6 chars)"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900"
+                  />
+                  <button
+                    type="submit"
+                    disabled={resetBusy}
+                    className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-medium cursor-pointer"
+                  >
+                    {resetBusy ? "Updating..." : "Update Password"}
+                  </button>
+                </>
+              )}
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

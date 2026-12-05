@@ -149,17 +149,74 @@ class SupabaseRepo(context: Context) {
         }
     }
 
-    suspend fun sendPasswordReset(email: String): Result<Unit> = withContext(Dispatchers.IO) {
+    private val apiResetUrl = BuildConfig.UPDATE_CHECK_URL.substringBeforeLast("/") + "/api/auth/reset-password"
+
+    suspend fun sendPasswordResetOtp(email: String): Result<String> = withContext(Dispatchers.IO) {
         try {
-            val body = JSONObject().put("email", email.trim()).toString().toRequestBody(jsonType)
-            val req = Request.Builder()
-                .url("$baseUrl/auth/v1/recover")
-                .addHeader("apikey", anonKey)
-                .post(body)
-                .build()
+            val body = JSONObject().apply {
+                put("action", "send_otp")
+                put("email", email.trim())
+            }.toString().toRequestBody(jsonType)
+            val req = Request.Builder().url(apiResetUrl).post(body).build()
             client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val json = runCatching { JSONObject(raw) }.getOrNull()
                 if (!resp.isSuccessful) {
-                    return@withContext Result.failure(Exception("Reset email failed (${resp.code})"))
+                    return@withContext Result.failure(Exception(json?.optString("error")?.ifBlank { null } ?: "Failed (${resp.code})"))
+                }
+                Result.success(json?.optString("otpToken").orEmpty())
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun verifyPasswordResetOtp(
+        email: String,
+        otp: String,
+        newPassword: String,
+        otpToken: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val body = JSONObject().apply {
+                put("action", "verify_otp")
+                put("email", email.trim())
+                put("otp", otp.trim())
+                put("newPassword", newPassword)
+                put("otpToken", otpToken)
+            }.toString().toRequestBody(jsonType)
+            val req = Request.Builder().url(apiResetUrl).post(body).build()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val json = runCatching { JSONObject(raw) }.getOrNull()
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(Exception(json?.optString("error")?.ifBlank { null } ?: "Failed (${resp.code})"))
+                }
+                Result.success(Unit)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun changePasswordWithOld(
+        email: String,
+        oldPassword: String,
+        newPassword: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val body = JSONObject().apply {
+                put("action", "change_with_old")
+                put("email", email.trim())
+                put("oldPassword", oldPassword)
+                put("newPassword", newPassword)
+            }.toString().toRequestBody(jsonType)
+            val req = Request.Builder().url(apiResetUrl).post(body).build()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val json = runCatching { JSONObject(raw) }.getOrNull()
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(Exception(json?.optString("error")?.ifBlank { null } ?: "Failed (${resp.code})"))
                 }
                 Result.success(Unit)
             }

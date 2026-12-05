@@ -1,8 +1,9 @@
 {
-  "versionCode": 18,
-  "versionName": "2.3.3",
+  "versionCode": 19,
+  "versionName": "2.4.0",
   "apkUrl": "https://github.com/kmannnish/teledrive/releases/latest/download/TeleDrive.apk",
   "whatsNew": [
-    "Fixed file & folder picker crash ('Can only use lower 16 bits for requestCode') by upgrading androidx.fragment-ktx to 1.8.5"
+    "Custom 6-digit Email OTP password reset via your verified Gmail SMTP (avoids Supabase spam)",
+    "Added Change Password using Previous Password option on both Android & Web Login"
   ]
 }

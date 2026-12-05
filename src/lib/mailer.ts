@@ -167,3 +167,52 @@ export async function sendAdminOrderNotificationEmail(
     // ignore admin email notification errors so customer order still succeeds
   }
 }
+
+export async function sendOtpEmail(
+  smtp: SmtpConfig,
+  params: { toEmail: string; otp: string }
+): Promise<{ sent: boolean; message: string }> {
+  if (!smtp.smtp_user || !smtp.smtp_pass) {
+    return { sent: false, message: "SMTP not configured in Admin Settings." };
+  }
+  const appName = process.env.NEXT_PUBLIC_APP_NAME || "TeleDrive";
+  const host = smtp.smtp_host || "smtp.gmail.com";
+  const port = Number(smtp.smtp_port) || 587;
+  const fromName = smtp.smtp_from_name || appName;
+
+  try {
+    const transporter = nodemailer.createTransport({
+      host,
+      port,
+      secure: port === 465,
+      auth: { user: smtp.smtp_user, pass: smtp.smtp_pass },
+    });
+
+    await transporter.sendMail({
+      from: `"${fromName}" <${smtp.smtp_user}>`,
+      replyTo: smtp.smtp_user,
+      to: params.toEmail,
+      subject: `${appName} Password Reset Code: ${params.otp}`,
+      text: `Your ${appName} password reset code is: ${params.otp}\n\nThis code expires in 10 minutes. If you did not request this, you can safely ignore this email.`,
+      html: `
+        <div style="font-family:'Segoe UI',Arial,sans-serif;background:#f8fafc;padding:28px 16px;color:#0f172a;">
+          <div style="max-width:480px;margin:0 auto;background:#ffffff;border-radius:16px;border:1px solid #e2e8f0;padding:28px;">
+            <h2 style="margin:0 0 8px;font-size:20px;color:#0f172a;">${appName} Password Reset</h2>
+            <p style="margin:0 0 20px;font-size:14px;color:#475569;">Use the 6-digit verification code below to reset your password. It expires in 10 minutes.</p>
+            <div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:12px;padding:18px;text-align:center;font-size:30px;font-weight:800;letter-spacing:8px;color:#1d4ed8;">
+              ${params.otp}
+            </div>
+            <p style="margin:20px 0 0;font-size:12px;color:#64748b;">If you did not request a password reset, you can safely ignore this email.</p>
+          </div>
+        </div>
+      `,
+    });
+
+    return { sent: true, message: "OTP sent to your email." };
+  } catch (err: unknown) {
+    return {
+      sent: false,
+      message: err instanceof Error ? err.message : "Failed to send OTP email.",
+    };
+  }
+}

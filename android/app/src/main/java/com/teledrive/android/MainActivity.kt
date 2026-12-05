@@ -912,40 +912,129 @@ fun LoginScreen(repo: SupabaseRepo, appTitle: String, onSuccess: () -> Unit) {
     var notice by remember { mutableStateOf<String?>(null) }
     var showForgotDialog by remember { mutableStateOf(false) }
     var resetEmail by remember { mutableStateOf("") }
+    var resetUseOtp by remember { mutableStateOf(true) }
+    var otpToken by remember { mutableStateOf("") }
+    var otpCode by remember { mutableStateOf("") }
+    var oldPassInput by remember { mutableStateOf("") }
+    var newPassInput by remember { mutableStateOf("") }
+    var resetBusy by remember { mutableStateOf(false) }
+    var resetErr by remember { mutableStateOf<String?>(null) }
 
     if (showForgotDialog) {
         AlertDialog(
-            onDismissRequest = { showForgotDialog = false },
+            onDismissRequest = { if (!resetBusy) showForgotDialog = false },
             title = { Text("Reset Password", fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Enter your account email and we will send you a password reset link.", style = MaterialTheme.typography.bodySmall)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { resetUseOtp = true; resetErr = null },
+                            modifier = Modifier.weight(1f),
+                            colors = if (resetUseOtp) ButtonDefaults.outlinedButtonColors(containerColor = Color(0xFFDBEAFE), contentColor = Color(0xFF1D4ED8)) else ButtonDefaults.outlinedButtonColors()
+                        ) { Text("Email OTP", fontSize = 12.sp) }
+                        OutlinedButton(
+                            onClick = { resetUseOtp = false; resetErr = null },
+                            modifier = Modifier.weight(1f),
+                            colors = if (!resetUseOtp) ButtonDefaults.outlinedButtonColors(containerColor = Color(0xFFDBEAFE), contentColor = Color(0xFF1D4ED8)) else ButtonDefaults.outlinedButtonColors()
+                        ) { Text("Old Password", fontSize = 12.sp) }
+                    }
+
                     OutlinedTextField(
                         value = resetEmail,
                         onValueChange = { resetEmail = it },
-                        label = { Text("Email") },
+                        label = { Text("Account Email") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    if (resetUseOtp) {
+                        if (otpToken.isBlank()) {
+                            Button(
+                                onClick = {
+                                    if (resetEmail.isBlank()) { resetErr = "Enter your email."; return@Button }
+                                    resetBusy = true; resetErr = null
+                                    scope.launch {
+                                        val res = repo.sendPasswordResetOtp(resetEmail)
+                                        resetBusy = false
+                                        res.onSuccess { tok -> otpToken = tok }
+                                            .onFailure { resetErr = it.message }
+                                    }
+                                },
+                                enabled = !resetBusy,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(if (resetBusy) "Sending OTP..." else "Send 6-Digit OTP")
+                            }
+                        } else {
+                            Text("6-digit OTP sent to $resetEmail", color = Color(0xFF059669), style = MaterialTheme.typography.bodySmall)
+                            OutlinedTextField(
+                                value = otpCode,
+                                onValueChange = { otpCode = it },
+                                label = { Text("6-Digit OTP") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = newPassInput,
+                                onValueChange = { newPassInput = it },
+                                label = { Text("New Password (min 6 chars)") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = oldPassInput,
+                            onValueChange = { oldPassInput = it },
+                            label = { Text("Previous / Current Password") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = newPassInput,
+                            onValueChange = { newPassInput = it },
+                            label = { Text("New Password (min 6 chars)") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    resetErr?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    val target = resetEmail.trim()
-                    if (target.isBlank()) return@Button
-                    showForgotDialog = false
-                    scope.launch {
-                        val res = repo.sendPasswordReset(target)
-                        if (res.isSuccess) {
-                            notice = "Password reset link sent to $target"
-                            error = null
-                        } else {
-                            Toast.makeText(context, res.exceptionOrNull()?.message ?: "Failed to send reset link", Toast.LENGTH_LONG).show()
-                        }
-                    }
-                }) { Text("Send Link") }
+                if (!resetUseOtp || otpToken.isNotBlank()) {
+                    Button(
+                        onClick = {
+                            resetBusy = true; resetErr = null
+                            scope.launch {
+                                val res = if (resetUseOtp) {
+                                    repo.verifyPasswordResetOtp(resetEmail, otpCode, newPassInput, otpToken)
+                                } else {
+                                    repo.changePasswordWithOld(resetEmail, oldPassInput, newPassInput)
+                                }
+                                resetBusy = false
+                                res.onSuccess {
+                                    showForgotDialog = false
+                                    email = resetEmail.trim()
+                                    otpToken = ""; otpCode = ""; oldPassInput = ""; newPassInput = ""
+                                    notice = "Password updated! Sign in with your new password."
+                                    error = null
+                                }.onFailure { resetErr = it.message ?: "Reset failed" }
+                            }
+                        },
+                        enabled = !resetBusy
+                    ) { Text(if (resetBusy) "Saving..." else "Update Password") }
+                }
             },
-            dismissButton = { TextButton(onClick = { showForgotDialog = false }) { Text("Cancel") } }
+            dismissButton = {
+                TextButton(onClick = { if (!resetBusy) showForgotDialog = false }) { Text("Cancel") }
+            }
         )
     }
 
