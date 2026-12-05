@@ -1,10 +1,8 @@
 {
-  "versionCode": 17,
-  "versionName": "2.3.2",
+  "versionCode": 18,
+  "versionName": "2.3.3",
   "apkUrl": "https://github.com/kmannnish/teledrive/releases/latest/download/TeleDrive.apk",
   "whatsNew": [
-    "Fixed ANR / freeze caused by blocking WorkManager query on the UI thread",
-    "Added safe file/folder picker launch with ModalBottomSheet settle delay",
-    "Added built-in crash log dialog for instant diagnostics"
+    "Fixed file & folder picker crash ('Can only use lower 16 bits for requestCode') by upgrading androidx.fragment-ktx to 1.8.5"
   ]
 }
