@@ -110,6 +110,17 @@ enum class SortOption(val label: String) {
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching {
+                val trace = android.util.Log.getStackTraceString(throwable)
+                getSharedPreferences("teledrive_crash", MODE_PRIVATE)
+                    .edit()
+                    .putString("last_crash", trace.take(3000))
+                    .commit()
+            }
+            prevHandler?.uncaughtException(thread, throwable)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -165,6 +176,33 @@ fun TeleDriveApp() {
     var triggerSendNoteFromFab by remember { mutableIntStateOf(0) }
     var syncingFromTelegram by remember { mutableStateOf(false) }
     var channelSyncTick by remember { mutableIntStateOf(0) }
+
+    val crashPrefs = remember { context.getSharedPreferences("teledrive_crash", android.content.Context.MODE_PRIVATE) }
+    var lastCrashLog by remember { mutableStateOf(crashPrefs.getString("last_crash", null)) }
+
+    lastCrashLog?.let { trace ->
+        AlertDialog(
+            onDismissRequest = {
+                crashPrefs.edit().remove("last_crash").apply()
+                lastCrashLog = null
+            },
+            title = { Text("Previous Crash Log", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    trace,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    crashPrefs.edit().remove("last_crash").apply()
+                    lastCrashLog = null
+                }) { Text("Dismiss") }
+            }
+        )
+    }
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
 
@@ -1326,7 +1364,11 @@ fun DriveScreen(
     }
 
     LaunchedEffect(triggerUpload) {
-        if (triggerUpload > 0) pickFilesLauncher.launch(arrayOf("*/*"))
+        if (triggerUpload > 0) {
+            kotlinx.coroutines.delay(150)
+            runCatching { pickFilesLauncher.launch(arrayOf("*/*")) }
+                .onFailure { Toast.makeText(context, "Cannot open file picker: ${it.message}", Toast.LENGTH_LONG).show() }
+        }
     }
     LaunchedEffect(triggerNewFolder) {
         if (triggerNewFolder > 0) showCreateFolderDialog = true
@@ -2289,14 +2331,18 @@ fun AutoSyncScreen(
     var folders by remember { mutableStateOf(syncPrefs.getFolders()) }
     var lastStatus by remember { mutableStateOf(syncPrefs.lastSyncStatus) }
     var folderStatsMap by remember { mutableStateOf<Map<String, FolderPendingStats>>(emptyMap()) }
+    var schedLabel by remember { mutableStateOf("Schedule: Checking...") }
     var refreshTick by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(folders, syncSubfolders, syncProgress.lastCompletedEpochMs, refreshTick) {
+    LaunchedEffect(folders, syncSubfolders, syncProgress.lastCompletedEpochMs, refreshTick, enabled, wifiOnly, chargingOnly, scheduleMode, dailyHour, dailyMinute) {
         lastStatus = syncPrefs.lastSyncStatus
-        val computed = withContext(Dispatchers.IO) {
-            folders.associate { it.treeUri to syncPrefs.countPendingForFolder(context, it) }
+        val (computed, sched) = withContext(Dispatchers.IO) {
+            val map = folders.associate { it.treeUri to syncPrefs.countPendingForFolder(context, it) }
+            val label = syncPrefs.getScheduledStateLabel(context)
+            map to label
         }
         folderStatsMap = computed
+        schedLabel = sched
     }
 
     val folderPicker = rememberLauncherForActivityResult(
@@ -2515,7 +2561,13 @@ fun AutoSyncScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("Synced Phone Folders", fontWeight = FontWeight.Bold)
-                        Button(onClick = { folderPicker.launch(null) }, shape = RoundedCornerShape(10.dp)) {
+                        Button(
+                            onClick = {
+                                runCatching { folderPicker.launch(null) }
+                                    .onFailure { Toast.makeText(context, "Cannot open folder picker: ${it.message}", Toast.LENGTH_LONG).show() }
+                            },
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
                             Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Add Folder")
@@ -2680,9 +2732,6 @@ fun AutoSyncScreen(
                             color = if (totalPending > 0) Color(0xFF2563EB) else Color(0xFF059669)
                         )
                         Text(lastStatus, style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                        val schedLabel = remember(enabled, wifiOnly, chargingOnly, scheduleMode, dailyHour, dailyMinute, folders, refreshTick) {
-                            syncPrefs.getScheduledStateLabel(context)
-                        }
                         Text(schedLabel, style = MaterialTheme.typography.labelSmall, color = Color.Gray)
                         if (wifiOnly || chargingOnly) {
                             val hints = buildList {

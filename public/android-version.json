@@ -1,9 +1,10 @@
 {
-  "versionCode": 16,
-  "versionName": "2.3.1",
+  "versionCode": 17,
+  "versionName": "2.3.2",
   "apkUrl": "https://github.com/kmannnish/teledrive/releases/latest/download/TeleDrive.apk",
   "whatsNew": [
-    "Fixed crash on folder selection & app launch caused by Android JobScheduler ContentUriTrigger restrictions",
-    "Added safe Instant Sync foreground watcher + read/write SAF URI permissions for Auto-Download"
+    "Fixed ANR / freeze caused by blocking WorkManager query on the UI thread",
+    "Added safe file/folder picker launch with ModalBottomSheet settle delay",
+    "Added built-in crash log dialog for instant diagnostics"
   ]
 }
