@@ -1,9 +1,8 @@
 {
-  "versionCode": 19,
-  "versionName": "2.4.0",
+  "versionCode": 20,
+  "versionName": "2.4.1",
   "apkUrl": "https://github.com/kmannnish/teledrive/releases/latest/download/TeleDrive.apk",
   "whatsNew": [
-    "Custom 6-digit Email OTP password reset via your verified Gmail SMTP (avoids Supabase spam)",
-    "Added Change Password using Previous Password option on both Android & Web Login"
+    "Fixed tab-switch bug where returning from Auto Sync to My Drive re-opened the file picker"
   ]
 }

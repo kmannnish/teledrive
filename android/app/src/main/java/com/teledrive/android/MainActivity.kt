@@ -678,6 +678,9 @@ fun TeleDriveApp() {
                         triggerUpload = triggerUploadFromFab,
                         triggerNewFolder = triggerNewFolderFromFab,
                         triggerSendNote = triggerSendNoteFromFab,
+                        onConsumeUpload = { triggerUploadFromFab = 0 },
+                        onConsumeNewFolder = { triggerNewFolderFromFab = 0 },
+                        onConsumeSendNote = { triggerSendNoteFromFab = 0 },
                         channelSyncTick = channelSyncTick,
                         vaultPassword = vaultPassword,
                         onPathChanged = { newPath -> currentDrivePath = newPath },
@@ -1305,6 +1308,9 @@ fun DriveScreen(
     triggerUpload: Int,
     triggerNewFolder: Int,
     triggerSendNote: Int,
+    onConsumeUpload: () -> Unit,
+    onConsumeNewFolder: () -> Unit,
+    onConsumeSendNote: () -> Unit,
     channelSyncTick: Int,
     vaultPassword: String,
     onPathChanged: (String) -> Unit,
@@ -1454,16 +1460,23 @@ fun DriveScreen(
 
     LaunchedEffect(triggerUpload) {
         if (triggerUpload > 0) {
+            onConsumeUpload()
             kotlinx.coroutines.delay(150)
             runCatching { pickFilesLauncher.launch(arrayOf("*/*")) }
                 .onFailure { Toast.makeText(context, "Cannot open file picker: ${it.message}", Toast.LENGTH_LONG).show() }
         }
     }
     LaunchedEffect(triggerNewFolder) {
-        if (triggerNewFolder > 0) showCreateFolderDialog = true
+        if (triggerNewFolder > 0) {
+            onConsumeNewFolder()
+            showCreateFolderDialog = true
+        }
     }
     LaunchedEffect(triggerSendNote) {
-        if (triggerSendNote > 0) showSendNoteDialog = true
+        if (triggerSendNote > 0) {
+            onConsumeSendNote()
+            showSendNoteDialog = true
+        }
     }
 
     if (showSendNoteDialog) {
