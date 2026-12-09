@@ -1,8 +1,9 @@
 {
-  "versionCode": 20,
-  "versionName": "2.4.1",
+  "versionCode": 21,
+  "versionName": "2.5.0",
   "apkUrl": "https://github.com/kmannnish/teledrive/releases/latest/download/TeleDrive.apk",
   "whatsNew": [
-    "Fixed tab-switch bug where returning from Auto Sync to My Drive re-opened the file picker"
+    "Added Android Share Sheet support: share single/multiple files or text from any app directly into TeleDrive",
+    "Choose destination folder (with full folder hierarchy) when saving shared files"
   ]
 }

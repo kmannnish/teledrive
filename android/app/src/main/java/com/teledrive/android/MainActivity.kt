@@ -73,6 +73,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.content.IntentCompat
 import androidx.documentfile.provider.DocumentFile
 import androidx.fragment.app.FragmentActivity
 import com.teledrive.android.crypto.CryptoVault
@@ -91,6 +92,8 @@ import com.teledrive.android.telegram.TgChannel
 import com.teledrive.android.update.AppUpdateInfo
 import com.teledrive.android.update.UpdateChecker
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -108,8 +111,39 @@ enum class SortOption(val label: String) {
 }
 
 class MainActivity : FragmentActivity() {
+    private val _sharedUris = MutableStateFlow<List<Uri>>(emptyList())
+    private val _sharedText = MutableStateFlow<String?>(null)
+
+    private fun handleShareIntent(intent: Intent?) {
+        if (intent == null) return
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                val uri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                if (uri != null) {
+                    _sharedUris.value = listOf(uri)
+                } else {
+                    val txt = intent.getStringExtra(Intent.EXTRA_TEXT)
+                    if (!txt.isNullOrBlank()) _sharedText.value = txt
+                }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val uris = IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                if (!uris.isNullOrEmpty()) {
+                    _sharedUris.value = uris
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShareIntent(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleShareIntent(intent)
         val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             runCatching {
@@ -133,7 +167,14 @@ class MainActivity : FragmentActivity() {
                     secondary = Color(0xFF0088CC)
                 )
             ) {
-                TeleDriveApp()
+                TeleDriveApp(
+                    sharedUrisFlow = _sharedUris,
+                    sharedTextFlow = _sharedText,
+                    onClearShared = {
+                        _sharedUris.value = emptyList()
+                        _sharedText.value = null
+                    }
+                )
             }
         }
     }
@@ -141,7 +182,11 @@ class MainActivity : FragmentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TeleDriveApp() {
+fun TeleDriveApp(
+    sharedUrisFlow: StateFlow<List<Uri>>,
+    sharedTextFlow: StateFlow<String?>,
+    onClearShared: () -> Unit
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val repo = remember { SupabaseRepo(context) }
@@ -325,6 +370,136 @@ fun TeleDriveApp() {
     }
 
     val numericChannelId = channelId!!.toLong()
+
+    val sharedUris by sharedUrisFlow.collectAsState()
+    val sharedText by sharedTextFlow.collectAsState()
+    var shareDestFolderId by remember { mutableStateOf<String?>(null) }
+    var shareFoldersList by remember { mutableStateOf<List<DriveFolder>>(emptyList()) }
+    var shareUploading by remember { mutableStateOf(false) }
+
+    LaunchedEffect(sharedUris, sharedText) {
+        if (sharedUris.isNotEmpty() || !sharedText.isNullOrBlank()) {
+            repo.listAllFolders().onSuccess { shareFoldersList = it }
+        }
+    }
+
+    if (sharedUris.isNotEmpty() || !sharedText.isNullOrBlank()) {
+        val treeNodes = remember(shareFoldersList) { buildFolderTreeNodes(shareFoldersList, emptySet()) }
+        AlertDialog(
+            onDismissRequest = { if (!shareUploading) onClearShared() },
+            title = {
+                Text(
+                    if (sharedUris.isNotEmpty()) "Save ${sharedUris.size} Shared File(s)"
+                    else "Save Shared Note / Link",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!sharedText.isNullOrBlank()) {
+                        Text(
+                            sharedText!!,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.Gray
+                        )
+                    }
+                    Text("Choose destination folder:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    LazyColumn(modifier = Modifier.heightIn(max = 220.dp)) {
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (shareDestFolderId == null) Color(0xFFDBEAFE) else Color.Transparent)
+                                    .clickable { if (!shareUploading) shareDestFolderId = null }
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.Home, contentDescription = null, tint = Color(0xFF2563EB), modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("My Drive (Root)", fontWeight = FontWeight.Medium)
+                            }
+                        }
+                        items(treeNodes, key = { it.first.id }) { (f, depth) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (shareDestFolderId == f.id) Color(0xFFDBEAFE) else Color.Transparent)
+                                    .clickable { if (!shareUploading) shareDestFolderId = f.id }
+                                    .padding(start = (10 + depth * 16).dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (depth > 0) Text("└─ ", color = Color.Gray, fontSize = 12.sp)
+                                Icon(Icons.Default.Folder, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(f.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                    if (shareUploading) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        shareUploading = true
+                        scope.launch {
+                            if (sharedUris.isNotEmpty()) {
+                                var done = 0
+                                for (uri in sharedUris) {
+                                    val origName = queryFileName(context, uri) ?: "shared_${System.currentTimeMillis()}"
+                                    val origMime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+                                    val safeName = origName.replace(Regex("[/\\\\]"), "_")
+                                    val rawTmp = File(context.cacheDir, "sh_${System.currentTimeMillis()}_$safeName")
+                                    val encTmp = File(context.cacheDir, "sh_enc_${System.currentTimeMillis()}_$safeName.enc")
+                                    try {
+                                        context.contentResolver.openInputStream(uri)?.use { i -> rawTmp.outputStream().use { o -> i.copyTo(o) } }
+                                        val useVault = vaultPassword.isNotBlank()
+                                        val fileToSend = if (useVault) {
+                                            withContext(Dispatchers.IO) { CryptoVault.encryptFile(rawTmp, encTmp, vaultPassword) }
+                                            encTmp
+                                        } else rawTmp
+                                        val finalName = if (useVault) "$origName.enc" else origName
+                                        val finalMime = if (useVault) "application/octet-stream" else origMime
+                                        val caption = if (shareDestFolderId != null) "folder:$shareDestFolderId | $finalName" else finalName
+                                        val up = tg.uploadFile(numericChannelId, fileToSend, caption).getOrThrow()
+                                        repo.insertFileRecord(finalName, fileToSend.length(), finalMime, shareDestFolderId, numericChannelId.toString(), listOf(up.first)).getOrThrow()
+                                        done++
+                                    } catch (_: Exception) {
+                                    } finally {
+                                        rawTmp.delete()
+                                        encTmp.delete()
+                                    }
+                                }
+                                Toast.makeText(context, "Saved $done shared file(s) to TeleDrive", Toast.LENGTH_LONG).show()
+                            } else if (!sharedText.isNullOrBlank()) {
+                                val txt = sharedText!!
+                                tg.sendTextMessage(numericChannelId, txt).onSuccess { msgId ->
+                                    val cleanTitle = txt.lines().first().take(40).replace(Regex("[/\\\\:*?\"<>|]"), "_").trim()
+                                    repo.insertFileRecord("${cleanTitle.ifBlank { "Shared" }}.note.txt", txt.toByteArray().size.toLong(), "text/plain", shareDestFolderId, numericChannelId.toString(), listOf(msgId))
+                                    Toast.makeText(context, "Saved shared note to TeleDrive", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            shareUploading = false
+                            channelSyncTick++
+                            onClearShared()
+                        }
+                    },
+                    enabled = !shareUploading
+                ) {
+                    Text(if (shareUploading) "Uploading..." else "Save to TeleDrive")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { onClearShared() }, enabled = !shareUploading) { Text("Cancel") }
+            }
+        )
+    }
 
     if (showRenameChannelDialog) {
         AlertDialog(
