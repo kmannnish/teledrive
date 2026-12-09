@@ -55,6 +55,7 @@ data class SyncProgressState(
     val currentFile: String = "",
     val doneCount: Int = 0,
     val totalCount: Int = 0,
+    val etaText: String = "",
     val lastCompletedEpochMs: Long = 0L
 ) {
     val remainingCount: Int get() = (totalCount - doneCount).coerceAtLeast(0)

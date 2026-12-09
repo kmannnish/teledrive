@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
@@ -376,17 +377,32 @@ fun TeleDriveApp(
     var shareDestFolderId by remember { mutableStateOf<String?>(null) }
     var shareFoldersList by remember { mutableStateOf<List<DriveFolder>>(emptyList()) }
     var shareUploading by remember { mutableStateOf(false) }
+    var shareMinimized by remember { mutableStateOf(false) }
+    var shareNewFolderOpen by remember { mutableStateOf(false) }
+    var shareNewFolderName by remember { mutableStateOf("") }
+    var shareDoneCount by remember { mutableIntStateOf(0) }
+    var shareTotalCount by remember { mutableIntStateOf(0) }
+    var shareCurrentName by remember { mutableStateOf("") }
+    var shareEtaText by remember { mutableStateOf("") }
 
     LaunchedEffect(sharedUris, sharedText) {
         if (sharedUris.isNotEmpty() || !sharedText.isNullOrBlank()) {
+            shareMinimized = false
+            shareNewFolderOpen = false
+            shareNewFolderName = ""
             repo.listAllFolders().onSuccess { shareFoldersList = it }
         }
     }
 
-    if (sharedUris.isNotEmpty() || !sharedText.isNullOrBlank()) {
+    if ((sharedUris.isNotEmpty() || !sharedText.isNullOrBlank()) && !shareMinimized) {
         val treeNodes = remember(shareFoldersList) { buildFolderTreeNodes(shareFoldersList, emptySet()) }
+        val selectedFolderLabel = remember(shareDestFolderId, shareFoldersList) {
+            shareFoldersList.firstOrNull { it.id == shareDestFolderId }?.name ?: "My Drive (Root)"
+        }
         AlertDialog(
-            onDismissRequest = { if (!shareUploading) onClearShared() },
+            onDismissRequest = {
+                if (shareUploading) shareMinimized = true else onClearShared()
+            },
             title = {
                 Text(
                     if (sharedUris.isNotEmpty()) "Save ${sharedUris.size} Shared File(s)"
@@ -405,8 +421,57 @@ fun TeleDriveApp(
                             color = Color.Gray
                         )
                     }
-                    Text("Choose destination folder:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    LazyColumn(modifier = Modifier.heightIn(max = 220.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Destination: $selectedFolderLabel", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        TextButton(
+                            onClick = { shareNewFolderOpen = !shareNewFolderOpen },
+                            enabled = !shareUploading,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("New Folder", fontSize = 12.sp)
+                        }
+                    }
+
+                    if (shareNewFolderOpen) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = shareNewFolderName,
+                                onValueChange = { shareNewFolderName = it },
+                                label = { Text("Create inside $selectedFolderLabel") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = {
+                                    val newName = shareNewFolderName.trim()
+                                    if (newName.isBlank()) return@Button
+                                    scope.launch {
+                                        repo.createFolder(newName, shareDestFolderId).onSuccess { created ->
+                                            shareFoldersList = shareFoldersList + created
+                                            shareDestFolderId = created.id
+                                            shareNewFolderName = ""
+                                            shareNewFolderOpen = false
+                                        }.onFailure {
+                                            Toast.makeText(context, it.message ?: "Failed to create folder", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp)
+                            ) { Text("Add") }
+                        }
+                    }
+
+                    LazyColumn(modifier = Modifier.heightIn(max = 200.dp)) {
                         item {
                             Row(
                                 modifier = Modifier
@@ -439,64 +504,142 @@ fun TeleDriveApp(
                             }
                         }
                     }
+
                     if (shareUploading) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        val pct = if (shareTotalCount > 0) ((shareDoneCount * 100) / shareTotalCount) else 0
+                        Text(
+                            "Uploading $shareCurrentName ($shareDoneCount/$shareTotalCount • $pct%)${if (shareEtaText.isNotBlank()) " • $shareEtaText" else ""}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = Color(0xFF2563EB)
+                        )
+                        if (shareTotalCount > 0) {
+                            LinearProgressIndicator(
+                                progress = { (shareDoneCount.toFloat() / shareTotalCount.toFloat()).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
                     }
                 }
             },
             confirmButton = {
-                Button(
-                    onClick = {
-                        shareUploading = true
-                        scope.launch {
-                            if (sharedUris.isNotEmpty()) {
-                                var done = 0
-                                for (uri in sharedUris) {
-                                    val origName = queryFileName(context, uri) ?: "shared_${System.currentTimeMillis()}"
-                                    val origMime = context.contentResolver.getType(uri) ?: "application/octet-stream"
-                                    val safeName = origName.replace(Regex("[/\\\\]"), "_")
-                                    val rawTmp = File(context.cacheDir, "sh_${System.currentTimeMillis()}_$safeName")
-                                    val encTmp = File(context.cacheDir, "sh_enc_${System.currentTimeMillis()}_$safeName.enc")
-                                    try {
-                                        context.contentResolver.openInputStream(uri)?.use { i -> rawTmp.outputStream().use { o -> i.copyTo(o) } }
-                                        val useVault = vaultPassword.isNotBlank()
-                                        val fileToSend = if (useVault) {
-                                            withContext(Dispatchers.IO) { CryptoVault.encryptFile(rawTmp, encTmp, vaultPassword) }
-                                            encTmp
-                                        } else rawTmp
-                                        val finalName = if (useVault) "$origName.enc" else origName
-                                        val finalMime = if (useVault) "application/octet-stream" else origMime
-                                        val caption = if (shareDestFolderId != null) "folder:$shareDestFolderId | $finalName" else finalName
-                                        val up = tg.uploadFile(numericChannelId, fileToSend, caption).getOrThrow()
-                                        repo.insertFileRecord(finalName, fileToSend.length(), finalMime, shareDestFolderId, numericChannelId.toString(), listOf(up.first)).getOrThrow()
-                                        done++
-                                    } catch (_: Exception) {
-                                    } finally {
-                                        rawTmp.delete()
-                                        encTmp.delete()
+                if (shareUploading) {
+                    Button(onClick = { shareMinimized = true }) {
+                        Text("Minimize")
+                    }
+                } else {
+                    Button(
+                        onClick = {
+                            shareUploading = true
+                            shareDoneCount = 0
+                            shareTotalCount = if (sharedUris.isNotEmpty()) sharedUris.size else 1
+                            shareEtaText = "Calculating..."
+                            val targetFolder = shareDestFolderId
+                            val urisSnapshot = sharedUris.toList()
+                            val textSnapshot = sharedText
+                            scope.launch {
+                                val nm = context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+                                if (nm.getNotificationChannel("teledrive_sync") == null) {
+                                    nm.createNotificationChannel(
+                                        android.app.NotificationChannel("teledrive_sync", "TeleDrive Sync", android.app.NotificationManager.IMPORTANCE_LOW)
+                                    )
+                                }
+                                fun notifyProgress(text: String, done: Int, total: Int) {
+                                    val notif = NotificationCompat.Builder(context, "teledrive_sync")
+                                        .setSmallIcon(android.R.drawable.stat_sys_upload)
+                                        .setContentTitle("Uploading Shared Files")
+                                        .setContentText(text)
+                                        .setProgress(total, done, total == 0)
+                                        .setOnlyAlertOnce(true)
+                                        .setOngoing(true)
+                                        .build()
+                                    nm.notify(4055, notif)
+                                }
+
+                                if (urisSnapshot.isNotEmpty()) {
+                                    val startMs = System.currentTimeMillis()
+                                    var done = 0
+                                    for ((idx, uri) in urisSnapshot.withIndex()) {
+                                        val origName = queryFileName(context, uri) ?: "shared_${System.currentTimeMillis()}"
+                                        val origMime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+                                        shareCurrentName = origName
+                                        val elapsedSec = ((System.currentTimeMillis() - startMs) / 1000.0)
+                                        val eta = if (idx > 0 && elapsedSec > 0.5) {
+                                            val secPerFile = elapsedSec / idx
+                                            val remSec = Math.round(secPerFile * (urisSnapshot.size - idx)).coerceAtLeast(1)
+                                            if (remSec >= 60) "~${remSec / 60}m ${remSec % 60}s left" else "~${remSec}s left"
+                                        } else "Starting..."
+                                        shareEtaText = eta
+
+                                        SyncProgressBus.update(
+                                            SyncProgressState(
+                                                isSyncing = true,
+                                                isManual = true,
+                                                currentFile = origName,
+                                                doneCount = idx,
+                                                totalCount = urisSnapshot.size,
+                                                etaText = eta
+                                            )
+                                        )
+                                        notifyProgress("$origName ($idx/${urisSnapshot.size}) • $eta", idx, urisSnapshot.size)
+
+                                        val safeName = origName.replace(Regex("[/\\\\]"), "_")
+                                        val rawTmp = File(context.cacheDir, "sh_${System.currentTimeMillis()}_$safeName")
+                                        val encTmp = File(context.cacheDir, "sh_enc_${System.currentTimeMillis()}_$safeName.enc")
+                                        try {
+                                            context.contentResolver.openInputStream(uri)?.use { i -> rawTmp.outputStream().use { o -> i.copyTo(o) } }
+                                            val useVault = vaultPassword.isNotBlank()
+                                            val fileToSend = if (useVault) {
+                                                withContext(Dispatchers.IO) { CryptoVault.encryptFile(rawTmp, encTmp, vaultPassword) }
+                                                encTmp
+                                            } else rawTmp
+                                            val finalName = if (useVault) "$origName.enc" else origName
+                                            val finalMime = if (useVault) "application/octet-stream" else origMime
+                                            val caption = if (targetFolder != null) "folder:$targetFolder | $finalName" else finalName
+                                            val up = tg.uploadFile(numericChannelId, fileToSend, caption).getOrThrow()
+                                            repo.insertFileRecord(finalName, fileToSend.length(), finalMime, targetFolder, numericChannelId.toString(), listOf(up.first)).getOrThrow()
+                                            done++
+                                            shareDoneCount = done
+                                        } catch (_: Exception) {
+                                        } finally {
+                                            rawTmp.delete()
+                                            encTmp.delete()
+                                        }
+                                    }
+                                    nm.cancel(4055)
+                                    val doneNotif = NotificationCompat.Builder(context, "teledrive_sync")
+                                        .setSmallIcon(android.R.drawable.stat_sys_upload_done)
+                                        .setContentTitle("TeleDrive Upload Complete")
+                                        .setContentText("Saved $done/${urisSnapshot.size} shared file(s)")
+                                        .setAutoCancel(true)
+                                        .build()
+                                    nm.notify(4056, doneNotif)
+                                    Toast.makeText(context, "Saved $done shared file(s) to TeleDrive", Toast.LENGTH_LONG).show()
+                                } else if (!textSnapshot.isNullOrBlank()) {
+                                    tg.sendTextMessage(numericChannelId, textSnapshot).onSuccess { msgId ->
+                                        val cleanTitle = textSnapshot.lines().first().take(40).replace(Regex("[/\\\\:*?\"<>|]"), "_").trim()
+                                        repo.insertFileRecord("${cleanTitle.ifBlank { "Shared" }}.note.txt", textSnapshot.toByteArray().size.toLong(), "text/plain", targetFolder, numericChannelId.toString(), listOf(msgId))
+                                        Toast.makeText(context, "Saved shared note to TeleDrive", Toast.LENGTH_SHORT).show()
                                     }
                                 }
-                                Toast.makeText(context, "Saved $done shared file(s) to TeleDrive", Toast.LENGTH_LONG).show()
-                            } else if (!sharedText.isNullOrBlank()) {
-                                val txt = sharedText!!
-                                tg.sendTextMessage(numericChannelId, txt).onSuccess { msgId ->
-                                    val cleanTitle = txt.lines().first().take(40).replace(Regex("[/\\\\:*?\"<>|]"), "_").trim()
-                                    repo.insertFileRecord("${cleanTitle.ifBlank { "Shared" }}.note.txt", txt.toByteArray().size.toLong(), "text/plain", shareDestFolderId, numericChannelId.toString(), listOf(msgId))
-                                    Toast.makeText(context, "Saved shared note to TeleDrive", Toast.LENGTH_SHORT).show()
-                                }
+                                SyncProgressBus.update(SyncProgressState(isSyncing = false, lastCompletedEpochMs = System.currentTimeMillis()))
+                                shareUploading = false
+                                shareMinimized = false
+                                channelSyncTick++
+                                onClearShared()
                             }
-                            shareUploading = false
-                            channelSyncTick++
-                            onClearShared()
                         }
-                    },
-                    enabled = !shareUploading
-                ) {
-                    Text(if (shareUploading) "Uploading..." else "Save to TeleDrive")
+                    ) {
+                        Text("Save to TeleDrive")
+                    }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { onClearShared() }, enabled = !shareUploading) { Text("Cancel") }
+                if (!shareUploading) {
+                    TextButton(onClick = { onClearShared() }) { Text("Cancel") }
+                }
             }
         )
     }
@@ -1940,7 +2083,7 @@ fun DriveScreen(
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                             Text(
                                 if (syncProgress.totalCount > 0)
-                                    "Syncing ${syncProgress.currentFile} • ${syncProgress.doneCount}/${syncProgress.totalCount} (${syncProgress.remainingCount} left)"
+                                    "${syncProgress.currentFile} • ${syncProgress.doneCount}/${syncProgress.totalCount}${if (syncProgress.etaText.isNotBlank()) " • ${syncProgress.etaText}" else " (${syncProgress.remainingCount} left)"}"
                                 else syncProgress.currentFile,
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.SemiBold,

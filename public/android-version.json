@@ -1,9 +1,10 @@
 {
-  "versionCode": 21,
-  "versionName": "2.5.0",
+  "versionCode": 22,
+  "versionName": "2.6.0",
   "apkUrl": "https://github.com/kmannnish/teledrive/releases/latest/download/TeleDrive.apk",
   "whatsNew": [
-    "Added Android Share Sheet support: share single/multiple files or text from any app directly into TeleDrive",
-    "Choose destination folder (with full folder hierarchy) when saving shared files"
+    "Create new folders or nested subfolders directly inside the Share-to-TeleDrive dialog",
+    "Added live progress bar with percentage & ETA when uploading shared files",
+    "Minimize Share upload to background with live progress on My Drive & mobile Notification bar"
   ]
 }
